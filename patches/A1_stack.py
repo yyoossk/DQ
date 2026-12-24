@@ -1,0 +1,188 @@
+# 担当L：119 同じ道具をまとめて持つ。中身は A1_stack.asm（バンク6B、rgbds）
+#  持ち物 CA51-CA64 はそのまま、枠ごとの「個数-1」を WRAM DEED-DF00 に置き、セーブ・ロードのときに SRAM の C200 の写しの
+#  使われていない所（BEC8+行*16+10〜15、行0〜3）へ出し入れする（元のセーブではそこが 0＝1こ）。
+#  道具を足す・減らす・詰める・数える所を全部 6B の処理へつなぐ。一覧（フィールド・戦闘）は 2こ以上なら右はしに「×N」。
+#  書き換える場所は LOCKS.md（担当L）に記載
+import os, subprocess, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RGB = __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)),'..','sameboy-harness','deps','rgbds')
+
+def off(bank, addr): return bank * 0x4000 + (addr - 0x4000) if bank else addr
+
+def put(rom, bank, addr, data, expect):
+    o = off(bank, addr)
+    assert bytes(rom[o:o + len(expect)]) == bytes(expect), ('%02X:%04X' % (bank, addr), rom[o:o + len(expect)].hex())
+    rom[o:o + len(data)] = bytes(data)
+
+def pad(data, n):
+    assert len(data) <= n, (len(data), n)
+    return list(data) + [0x00] * (n - len(data))    # nop で埋める
+
+def rel(frm, to):   # jr の飛び先（frm = jr 命令の番地）
+    d = to - (frm + 2); assert -128 <= d < 128; return d & 0xFF
+
+# ---- 小さな数字（4x6）と ×（3x3）。タイルの行 2-7 に描く
+DIG = ["0110 1001 1001 1001 1001 0110", "0010 0110 0010 0010 0010 0111", "0110 1001 0001 0010 0100 1111",
+       "1110 0001 0110 0001 0001 1110", "0010 0110 1010 1111 0010 0010", "1111 1000 1110 0001 0001 1110",
+       "0110 1000 1110 1001 1001 0110", "1111 0001 0010 0010 0100 0100", "0110 1001 0110 1001 1001 0110",
+       "0110 1001 1001 0111 0001 0110"]
+CROSS = ["101", "010", "101"]
+
+def glyph_rows(n):
+    """こ数 n の絵（横 16 ドットの行 8 本、右寄せ）"""
+    rows = [[0] * 16 for _ in range(8)]
+    def blit(bits, x, y):
+        for r, line in enumerate(bits):
+            for c, ch in enumerate(line):
+                if ch == '1': rows[y + r][x + c] = 1
+    s = str(n)
+    x = 16 - 4 * len(s) - (len(s) - 1)          # 数字は 4ドット＋すきま1
+    for i, ch in enumerate(s):
+        blit(DIG[int(ch)].split(), x + i * 5, 2)
+    blit(CROSS, x - (4 if len(s) == 1 else 5), 4)   # × は数字の左（すきま 1けた:1 2けた:2。1けたは 9まいめのタイルだけに収める）
+    return rows
+
+def tiles_inc():
+    out = ['SECTION "cnttiles", ROMX[$6000], BANK[$6B]', 'CntTile1:']
+    for n in range(10):
+        rows = glyph_rows(n)
+        out.append('    db ' + ', '.join('$%02X' % int(''.join(map(str, r[8:16])), 2) for r in rows))
+    out.append('CntTile2:')
+    for n in range(100):
+        rows = glyph_rows(n)
+        a = [int(''.join(map(str, r[0:8])), 2) for r in rows]
+        b = [int(''.join(map(str, r[8:16])), 2) for r in rows]
+        out.append('    db ' + ', '.join('$%02X' % v for v in a + b))
+    return '\n'.join(out) + '\n'
+
+REGIONS = [(0x6B, 0x4003, 0x4040), (0x6B, 0x4200, 0x8000)]
+
+def assemble():
+    with tempfile.TemporaryDirectory() as t:
+        open(os.path.join(t, 'A1_tiles.inc'), 'w').write(tiles_inc())
+        obj, out = os.path.join(t, 'a.o'), os.path.join(t, 'a.gb')
+        subprocess.run([RGB + '/rgbasm', '-I', t, '-o', obj, os.path.join(HERE, 'A1_stack.asm')], check=True)
+        subprocess.run([RGB + '/rgblink', '-p', '0xFF', '-n', os.path.join(HERE, 'A1_stack.sym'), '-o', out, obj], check=True)
+        return open(out, 'rb').read()
+
+def R(n): return [0x21, n, 0x6B, 0xD7]      # ld hl,$6Bnn / rst $10
+
+def apply(rom):
+    b = assemble()
+    for bank, s, e in REGIONS:
+        o1, o2 = off(bank, s), off(bank, e)
+        new = b[o1:o2]
+        used = len(new.rstrip(b'\xff'))
+        assert all(x == 0xFF for x in rom[o1:o1 + used]), ('not free', hex(bank), hex(s))
+        rom[o1:o1 + used] = new[:used]
+
+    # ===== バンク03（道具の共通処理 03:05〜08）
+    # 03:7149（使った道具が なくなるとき）：DA5E=FF にして、枠 DA5F の道具を1こ減らす
+    put(rom, 3, 0x7149, pad([0x3E, 0xFF, 0xEA, 0x5E, 0xDA, 0xFA, 0x5F, 0xDA, 0x5F] + R(0x04) + [0xC9], 0x7160 - 0x7149),
+        [0x3E, 0xFF, 0xEA, 0x5E, 0xDA, 0xFA, 0x5F, 0xDA, 0x21, 0x51, 0xCA])
+    # 03:7160 詰める
+    put(rom, 3, 0x7160, pad(R(0x01) + [0xC9], 0x7190 - 0x7160), [0x21, 0xD8, 0xC0, 0x11, 0x51, 0xCA])
+    # 03:7190 DA5E を1こ足す（持てなければ DA5E=FF）／ 03:71B6 DA5E を1こ減らす（なければ DA5E=FF）
+    def addrem(n):
+        return [0xD5, 0xFA, 0x5E, 0xDA, 0x5F] + R(n) + [0x7A, 0xD1, 0xB7, 0xC8, 0x3E, 0xFF, 0xEA, 0x5E, 0xDA, 0xC9]
+    put(rom, 3, 0x7190, pad(addrem(0x02), 0x71B6 - 0x7190), [0xFA, 0x5E, 0xDA, 0xFE, 0x00, 0xC8])
+    put(rom, 3, 0x71B6, pad(addrem(0x03), 0x71DA - 0x71B6), [0xFA, 0x5E, 0xDA, 0xFE, 0x00, 0xC8])
+
+    # ===== バンク00（セーブ・ロード）：C200 を写したあとに 6B:0F / 6B:10
+    put(rom, 0, 0x0050, [0xCD, 0x53, 0x25] + R(0x0F) + [0xC9], [0xFF] * 8)   # タイマー割り込みの番地（使われていない）
+    put(rom, 0, 0x005C, [0xCD, 0xC4, 0x25] + R(0x10) + [0xC9], [0xFF] * 8)                # ジョイパッド割り込みの番地（使われていない）
+    put(rom, 0, 0x2524, [0xCD, 0x50, 0x00], [0xCD, 0x53, 0x25])
+    put(rom, 0, 0x25C0, [0xCD, 0x5C, 0x00], [0xCD, 0xC4, 0x25])
+
+    # ===== バンク01
+    # 01:42BE はじめから：持ち物を空に（個数も 0 に）
+    put(rom, 1, 0x42BE, pad(R(0x0D), 11), [0x21, 0x51, 0xCA, 0x01, 0x14, 0x00, 0x3E, 0xFF, 0xCD, 0x9A, 0x16])
+    # 01:5B42 宝箱：持てるか（同じ道具に重ねられれば いっぱいでない）。持てなければ 7E00（170 預かり所へ）
+    code = [0xE5, 0xFA, 0x8F, 0xD7, 0x5F] + R(0x0E) + [0xE1, 0x7A, 0xB7, 0xC2, 0x00, 0x7E]
+    code += [0x18, rel(0x5B42 + len(code), 0x5B56)]
+    put(rom, 1, 0x5B42, pad(code, 0x5B56 - 0x5B42),
+        [0x11, 0x51, 0xCA, 0x06, 0x14, 0x1A, 0xB7, 0x28, 0x0B, 0xFE, 0xFF, 0x28, 0x07, 0x13, 0x05, 0x20, 0xF4, 0xC3, 0x00, 0x7E])
+    # 01:5BE5 宝箱の道具を足す
+    put(rom, 1, 0x5BE5, pad([0xFA, 0x8F, 0xD7, 0x5F] + R(0x02) + [0xC9], 0x5BFC - 0x5BE5), [0x21, 0x51, 0xCA, 0x06, 0x14])
+
+    # ===== バンク04（台本の命令）
+    # 04:5FEE C の道具をもらう（いっぱいなら何もしない）
+    put(rom, 4, 0x5FEE, pad([0x59] + R(0x02) + [0xC9], 0x6002 - 0x5FEE), [0x21, 0x51, 0xCA, 0x06, 0x14])
+    # 04:641F C の道具をもらって、名前を C180 へ（6433〜 は元のまま）
+    code = [0x59] + R(0x02) + [0x4B]
+    code += [0x18, rel(0x641F + len(code), 0x6433)]
+    put(rom, 4, 0x641F, pad(code, 0x6433 - 0x641F), [0x21, 0x51, 0xCA, 0x06, 0x14])
+    # 04:6AD9・04:6B7F C の道具をもらう（いっぱいなら jp 55F5、もらえたら名前へ）
+    for a, nxt in ((0x6AD9, 0x6AEE), (0x6B7F, 0x6B94)):
+        code = [0x59] + R(0x02) + [0x4B, 0x14, 0xCA, 0xF5, 0x55]
+        code += [0x18, rel(a + len(code), nxt)]
+        put(rom, 4, a, pad(code, nxt - a), [0x21, 0x51, 0xCA, 0x06, 0x14])
+    # 04:6B1E 持ち物から1つ（A=枠）とられる：1こ減らして名前を出す
+    code = [0x5F] + R(0x04) + [0x4B, 0x69, 0x26, 0x08, 0x11, 0x80, 0xC1, 0xCD, 0x67, 0x0D, 0xC3, 0xF5, 0x55]
+    put(rom, 4, 0x6B1E, pad(code, 0x6B3A - 0x6B1E), [0x21, 0x51, 0xCA, 0x85, 0x6F])
+    # 04:6074 台本 FF2C（持ち物がいっぱいなら飛ぶ）：このあとの FF2A の道具が重ねて持てれば飛ばない（QA3）
+    code = R(0x12) + [0x7B, 0xB7, 0xCA, 0xF5, 0x55, 0xCD, 0xEF, 0x71, 0xC3, 0x12, 0x72]
+    put(rom, 4, 0x6074, pad(code, 0x6093 - 0x6074),
+        [0x21, 0x51, 0xCA, 0x06, 0x14, 0x0E, 0x00, 0x2A, 0xB7, 0x28, 0x08, 0xFE, 0xFF, 0x28, 0x04, 0x0C, 0x05, 0x20, 0xF4,
+         0x79, 0xFE, 0x14, 0xDA, 0xF5, 0x55, 0xCD, 0xEF, 0x71, 0xC3, 0x12, 0x72])
+
+    # 04:6F70 D9D0 の道具をもらう
+    code = [0xFA, 0xD0, 0xD9, 0x5F] + R(0x02) + [0x14, 0xC8, 0xC3, 0xF5, 0x55]
+    put(rom, 4, 0x6F70, pad(code, 0x6F89 - 0x6F70), [0x21, 0x51, 0xCA, 0x06, 0x14])
+
+    # ===== バンク07（フィールドのメニュー）
+    # 07:4B43 一覧の1行を描く → 6B:0B（名前＋×N）
+    code = [0xE5] + R(0x0B) + [0xE1, 0x01, 0x90, 0x00, 0x09, 0x13, 0xC9]
+    put(rom, 7, 0x4B43, pad(code, 0x4B66 - 0x4B43), [0xD5, 0xE5, 0x1A, 0xFE, 0xFF])
+    # 07:4B21 一覧を描く前に、同じ道具の枠をまとめる（07:7FF8 の小さな入口）
+    put(rom, 7, 0x7FF8, R(0x05) + [0x11, 0x51, 0xCA, 0xC9], [0xFF] * 8)
+    put(rom, 7, 0x4B21, [0xCD, 0xF8, 0x7F], [0x11, 0x51, 0xCA])
+    # 07:4C25 ならべかえ
+    put(rom, 7, 0x4C25, pad(R(0x06) + [0xC9], 0x4C50 - 0x4C25), [0x21, 0x51, 0xCA, 0x06, 0x14])
+    # 07:5343 すてる（A=枠）：1こだけ捨てる
+    put(rom, 7, 0x5343, pad([0x5F] + R(0x04), 0x5352 - 0x5343), [0x21, 0x51, 0xCA, 0x85, 0x6F])
+
+    # ===== バンク09（お店・あずかりじょ）
+    R09 = 0x7E00    # A=数, DA5E=道具 → 持てなければ キャリー
+    put(rom, 9, R09, [0x5F, 0xFA, 0x5E, 0xDA, 0x57] + R(0x07) + [0x7B, 0x1F, 0xC9], [0xFF] * 13)
+    # 09:4A87 買う：持てるか
+    code = [0xFA, 0xDD, 0xC8, 0xCD, R09 & 0xFF, R09 >> 8, 0x21, 0x08, 0x00]
+    code += [0x38, rel(0x4A87 + len(code), 0x4AC5)]
+    put(rom, 9, 0x4A87, pad(code, 0x4A98 - 0x4A87), [0x21, 0x51, 0xCA, 0xCD, 0x83, 0x48])
+    # 09:4AA7 買った数だけ足す
+    code = [0xFA, 0xDD, 0xC8, 0x5F, 0xFA, 0x5E, 0xDA, 0x57] + R(0x08)
+    code += [0x18, rel(0x4AA7 + len(code), 0x4AC2)]
+    put(rom, 9, 0x4AA7, pad(code, 0x4AC2 - 0x4AA7), [0x21, 0x51, 0xCA, 0xCD, 0x83, 0x48])
+    # 09:4C3F うる一覧・09:51B4 あずける一覧：種類ごとの数（D665）を個数で
+    for a, nxt, mode in ((0x4C3F, 0x4C6E, 1), (0x51B4, 0x51D2, 0)):
+        code = [0x1E, mode] + R(0x0A)
+        code += [0x18, rel(a + len(code), nxt)]
+        put(rom, 9, a, pad(code, nxt - a), [0x11, 0x51, 0xCA, 0x06, 0x14])
+    # 09:5732 ひきだす：持てるか
+    code = [0xFA, 0xDE, 0xC8, 0xCD, R09 & 0xFF, R09 >> 8, 0x21, 0x14, 0x00]
+    code += [0x38, rel(0x5732 + len(code), 0x5756)]
+    put(rom, 9, 0x5732, pad(code, 0x5743 - 0x5732), [0x21, 0x51, 0xCA, 0xCD, 0xF3, 0x51])
+
+    # 09:5541 ひきだす→もちもの：持ち物の枠が20でも、重ねて持てる物があれば断らない（QA3）
+    code = R(0x11) + [0x7B, 0xFE, 0x01, 0x21, 0x12, 0x00]
+    code += [0x30, rel(0x5541 + len(code), 0x555A)]
+    put(rom, 9, 0x5541, pad(code, 0x554F - 0x5541), [0x21, 0x51, 0xCA, 0xCD, 0xF3, 0x51, 0x79, 0xFE, 0x14, 0x21, 0x12, 0x00, 0x30, 0x0B])
+
+    # ===== バンク12（メダルおじさん）：ちいさなメダル（1E）を個数ごと全部あずかる → C
+    code = [0x1E, 0x1E] + R(0x09) + [0x4B]
+    code += [0x18, rel(0x6B1D + len(code), 0x6B30)]
+    put(rom, 0x12, 0x6B1D, pad(code, 0x6B30 - 0x6B1D), [0x21, 0x51, 0xCA, 0x06, 0x14])
+
+    # ===== 文章：「20こまで」→「20しゅるい」（同じ長さで書き換え）
+    import importlib.util
+    sp = importlib.util.spec_from_file_location('a0f', os.path.join(HERE, 'A0_finder.py')); a0 = importlib.util.module_from_spec(sp); sp.loader.exec_module(a0)
+    for bank, addr, old, new in ((0x4A, 0x58FE, '20こまでしか', '20しゅるいしか'),          # お店：どうぐは 20しゅるいしか もてませんよ！
+                                 (0x42, 0x5FB3, '20こ　までしか', '20しゅるい　しか')):     # さいだい 20しゅるい しか どうぐは もてませんからね！
+        o, n = a0.enc(old), a0.enc(new)
+        assert len(o) == len(n)
+        put(rom, bank, addr, n, o)
+
+    # ===== バンク50（戦闘のどうぐの一覧の1行）
+    code = [0xE5] + R(0x0C) + [0xE1, 0x01, 0x90, 0x00, 0x09, 0x13, 0xC9]
+    put(rom, 0x50, 0x6087, pad(code, 0x60AA - 0x6087), [0xD5, 0xE5, 0x1A, 0xFE, 0xFF])

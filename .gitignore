@@ -1,0 +1,27 @@
+# ゲーム本体・できあがったROM・作ったものは入れない
+*.gbc
+*.gb
+*.sav
+*.state
+*.sym
+out/
+__pycache__/
+sameboy-harness/bin/
+sameboy-harness/deps/
+blog/*.html
+patches/30_data.inc
+patches/30_data_def.inc
+patches/90_res.inc
+patches/90_tiles.inc
+patches/90_tiles_data.inc
+patches/A1_tiles.inc
+patches/C9_str.inc
+patches/D3_names.inc
+patches/D3_str.inc
+patches/D3_tabs.inc
+patches/F6_eft.inc
+patches/F6_str.inc
+patches/F6_tabs.inc
+patches/F7_data.inc
+patches/F7_glyph.inc
+patches/F9_names.inc
