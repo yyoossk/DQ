@@ -5,6 +5,9 @@ import os, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 RGB = __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)),'..','sameboy-harness','deps','rgbds')
 
+def lo0(a): return a & 0xFF
+def hi0(a): return a >> 8
+
 def off(bank, addr): return bank*0x4000 + (addr - 0x4000) if bank else addr
 
 def put(rom, bank, addr, data, expect):
@@ -13,7 +16,8 @@ def put(rom, bank, addr, data, expect):
     rom[o:o+len(data)] = bytes(data)
 
 # 自作コードを置く場所（組み立てた ROM からここだけ写す）
-REGIONS = [(0x00, 0x3F90, 0x3FA0), (0x04, 0x7F00, 0x7F40), (0x06, 0x7F00, 0x7FE0),
+REGIONS = [(0x00, 0x00D0, 0x00E0),   # 担当SN：前は 00:3F90。そこは音の処理のビブラートの表（00:3F52-3FD1）の中だった
+           (0x04, 0x7F00, 0x7F40), (0x06, 0x7F00, 0x7FE0),
            (0x12, 0x7F00, 0x7F20), (0x07, 0x7C00, 0x8000), (0x62, 0x4000, 0x8000)]
 
 def assemble():
@@ -32,7 +36,7 @@ def apply(rom):
         assert all(x == 0xFF for x in rom[o1:o1+used]), ('not free', hex(bank), hex(s))
         rom[o1:o1+used] = new[:used]
     # メッセージ番号 0Axx を自作へ
-    put(rom, 0x00, 0x0EC5, [0xC3, 0x90, 0x3F], [0x5D, 0x54, 0x7C])
+    put(rom, 0x00, 0x0EC5, [0xC3, lo0(0x00D0), hi0(0x00D0)], [0x5D, 0x54, 0x7C])
     # 台本の読み出し（D8D4 bit7 なら自作の台本）
     put(rom, 0x04, 0x71EF, [0xC3, 0x00, 0x7F], [0xFA, 0xD3, 0xD8])
     # フィールドの毎フレーム：メニューを閉じたあとに台本を始める

@@ -101,7 +101,20 @@ def make_tiles():
     tiles.append(['.kkkkkk.', 'kgkggggk', 'kgkgkkgk', 'kgkggggk', 'kgkggggk', 'kgkkkkkk', 'kkwwwwwk', '.kkkkkk.'])
     # 担当BT：特技の効きめの印「×」（33。◎○△ は 31・30・29 を使う。バンク77 が置く）
     tiles.append(outline([[bool((XROWS[y] >> (7-x)) & 1) for x in range(8)] for y in range(8)]))
+    # 担当BU：敵3体のときの短いゲージ（34-40）：両端の黒い縁 + 中の6マス（左から k マスが色）。
+    # 敵3体でゲージ2枚・ハート・本だと ゲージの段に12個並び、1行10個の制限で右の敵のハートなどが消えていた
+    global SHORT0
+    SHORT0 = len(tiles)
+    for k in range(7):
+        rows = []
+        for y in range(8):
+            if y in (0, 1, 7): rows.append('........'); continue
+            if y in (2, 6): rows.append('kkkkkkkk'); continue
+            rows.append('k' + ''.join('g' if x < k else 'w' for x in range(6)) + 'k')
+        tiles.append(rows)
     return b''.join(bytes(tile(t)) for t in tiles)
+
+SHORT0 = None
 
 def make_restab():
     b = 0x03*0x4000 + (0x4461 - 0x4000)
@@ -126,6 +139,7 @@ def assemble():
         f.write('DEF SIG0 EQU $%02X\nDEF SIG1 EQU $%02X\nDEF SIG2 EQU $%02X\nDEF SIG3 EQU $%02X\n' %
                 (data[6], data[7], data[last*16+6], data[last*16+7]))
         f.write('DEF NTILEBYTES EQU %d\nDEF LASTTILE EQU %d\n' % (len(data), last))
+        f.write('DEF SHORT0 EQU %d\n' % SHORT0)
     with tempfile.TemporaryDirectory() as t:
         obj, out = os.path.join(t, 'a.o'), os.path.join(t, 'a.gb')
         sym = os.path.join(HERE, '90_battleui.sym')
@@ -151,3 +165,6 @@ def apply(rom):
                             0xC9], expect=[0xFF]*14)      # ret（50:7E3B-7E48）
     # 担当V3：50:7E49-7E4F（担当Q の FightHook の jp $7E49 から）：68:05 でコマンドの窓の字を消してから 元の 50:57BC へ
     put(rom, 0x50, 0x7E49, [0x21, 0x05, 0x68, 0xD7, 0xC3, 0xBC, 0x57], expect=[0xFF]*7)
+    # 担当BU：50:40C6-40D1（ld hl,$8000 / call $194A / ld a,2 / ld [$DA80],a / ret）→ ld hl,$6A06 / rst $10 / ret（6A:06 AnimLoad が同じことをする）
+    put(rom, 0x50, 0x40C6, [0x21, 0x06, BANK, 0xD7, 0xC9] + [0x00]*7,
+        expect=[0x21, 0x00, 0x80, 0xCD, 0x4A, 0x19, 0x3E, 0x02, 0xEA, 0x80, 0xDA, 0xC9])

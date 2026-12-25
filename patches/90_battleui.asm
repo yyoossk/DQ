@@ -33,8 +33,7 @@ DEF tPal   EQU $DEA3
 DEF tLv    EQU $DEA4
 DEF tVBK   EQU $DEA5
 DEF tBase  EQU $DEA6
-DEF tMode  EQU $DEA7        ; しるしの置き方（bit7=数えるだけ、0=ゲージの左、1=枠の左下）
-DEF tCnt   EQU $DEA5        ; ゲージの段のスプライトの数（tVBK と同じ所。EnsureTiles のあとだけ使う）
+DEF tMode  EQU $DEA7        ; 担当BU：並べ方（0=ゲージ2枚、1=敵3体で短いゲージ1枚）
 DEF BOOKPAL EQU 7           ; しるしの CGB パレット（茶）
 DEF tN     EQU $DEA8
 DEF tList  EQU $DEA9        ; 2バイト
@@ -53,6 +52,7 @@ SECTION "J6A", ROMX[$4000], BANK[$6A]
     dw MInfo            ; 6A:03 担当J2：メッセージ 0A09 を出す前に、手持ちを先に決めて文を作る（62 の MyMessage から）
     dw NameNiji         ; 6A:04 担当J2：214 で牧場に来た わたぼう（名前が空）に名前を付ける
     dw Orphan           ; 6A:05 担当V3：50:6D56（C500 を画面へ写す）の前。絵が消えた敵のゲージなどを OAM の写しから消す
+    dw AnimLoad         ; 6A:06 担当BU：50:40C6（戦闘アニメの絵を OBJ タイルへ読み込む）の代わり
 
 Nothing:
     ret
@@ -116,19 +116,17 @@ Frame:
 .nosel
     xor a
     ld [tPrev], a
-    ; 1回目：ゲージの段に並ぶスプライトを数える（1行に10個まで）
-    ld [tCnt], a
-    ld a, $80
-    ld [tMode], a
-    call DoAll
-    ld a, [tCnt]
-    cp 11
+    ; 担当BU：並べ方は敵の枠の数だけで決める（1行のスプライトは10個まで）。
+    ;  1〜2体：本・ゲージ2枚・ハート（4×2＝8個）／3体：本・短いゲージ1枚・ハート（3×3＝9個）。
+    ;  前は ハート・本の数を数えて 10個をこえると本を枠の左下か右下（敵の絵の下の行）へ移していたので、
+    ;  右のハートが出ない（11個目）・左の敵の本が右の角（となりの敵の横）に出る・敵を倒すと数が減って本が下の行へ動く、があった
+    ld a, [tN]
+    cp 3
     ld a, 0
-    jr c, .fit
+    jr nz, .md
     inc a
-.fit
+.md
     ld [tMode], a
-    ; 2回目：置く
 DoAll:
     xor a
     ld [tK], a
@@ -292,23 +290,6 @@ DrawOne:
     ld [tLv], a
     call DexKnown
     ld [tDex], a
-    ld a, [tMode]
-    bit 7, a
-    jr z, .draw
-    ld hl, tCnt
-    inc [hl]
-    inc [hl]
-    ld a, [tLv]
-    inc a
-    jr z, .cnth
-    inc [hl]
-.cnth
-    ld a, [tDex]
-    and a
-    ret z
-    inc [hl]
-    ret
-.draw
     ; 置く場所
     ld hl, wOAMPtr
     call OamPtr          ; hl = 次の OAM、だめなら carry
@@ -322,64 +303,63 @@ DrawOne:
     ld a, b
     sub c
     ld d, a             ; d = y
-    ; x0 = 列*8 + 20 - SCX
+    ; x0 = 列*8 + 20 - SCX（3体のときは 列*8 + 29：短いゲージを枠の真ん中に）
     ld a, [tCol]
     add a, a
     add a, a
     add a, a
     add 20
     ld b, a
+    ld a, [tMode]
+    and a
+    jr z, .x2
+    ld a, b
+    add 9
+    ld b, a
+.x2
     ldh a, [rSCX]
     ld c, a
     ld a, b
     sub c
     ld e, a             ; e = x
-    ; 図鑑に載っていれば本のしるし（90）。ふつうはゲージの左（同じ段）。
-    ; 1行に10個を超えるとき（敵3体＋ハート）は、ゲージの段に置けないので、枠の左下か右下の
-    ; 8x8 が空（敵の絵が無い）ならそこへ。どちらも絵があればゲージの左（はみ出す分は出ないことがある）
+    ; 図鑑に載っていれば本のしるし（90）：いつもゲージの左（同じ段）
     ld a, [tDex]
     and a
     jr z, .nodex
     push de
-    ld a, [tMode]
-    and a
-    jr z, .left
-    ld c, $1E
-    call CornerEmpty
-    ld b, 0
-    jr z, .corner
-    ld c, $23
-    call CornerEmpty
-    ld b, 5*8
-    jr z, .corner
-.left
     ld a, e
     sub 10
     ld e, a
-    jr .putbook
-.corner
-    ld a, d
-    sub 8
-    ld d, a
-    ld a, [tCol]
-    add a, a
-    add a, a
-    add a, a
-    add b
-    add 8
-    ld b, a
-    ldh a, [rSCX]
-    ld c, a
-    ld a, b
-    sub c
-    ld e, a
-.putbook
     ld b, 32
     ld a, BOOKPAL
     call PutSprite
     pop de
     ret c
 .nodex
+    ld a, [tMode]
+    and a
+    jr z, .long
+    ; 3体：短いゲージ（タイル 34〜40、0〜6 マス）。マス＝ceil(f*6/14)＝(f*3+6)/7
+    ld a, [tF]
+    ld b, a
+    add a, a
+    add b
+    add 6
+    ld b, 0
+.d7
+    sub 7
+    jr c, .d7e
+    inc b
+    jr .d7
+.d7e
+    ld a, b
+    add SHORT0
+    ld b, a
+    ld a, [tPal]
+    call PutSprite
+    ret c
+    jr .heart            ; ハートは ゲージのすぐ右（e+9）
+.long
     ; 左のゲージ
     ld a, [tF]
     cp 8
@@ -404,6 +384,7 @@ DrawOne:
     ld a, [tPal]
     call PutSprite
     ret c
+.heart
     ; ハート
     ld a, [tLv]
     cp $FF
@@ -458,51 +439,6 @@ SelMark:
     ld b, 19
     ld a, 4
     jp PutSprite
-
-; 敵 tK の枠のタイル（k*$24 + C）が空（BG の地の色 1 だけ）なら Z。DE は壊さない
-CornerEmpty:
-    push de
-    ld a, [tK]
-    add a, a
-    add a, a
-    ld e, a
-    add a, a
-    add a, a
-    add a, a
-    add e
-    add c
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    ld de, $9000
-    add hl, de
-    ldh a, [rVBK]
-    push af
-    xor a
-    ldh [rVBK], a
-    ld c, 8
-.l
-    call ReadV
-    cp $FF
-    jr nz, .no
-    call ReadV
-    and a
-    jr nz, .no
-    dec c
-    jr nz, .l
-    jr .done
-.no
-    ld c, 1
-.done
-    pop af
-    ldh [rVBK], a
-    ld a, c
-    and a
-    pop de
-    ret
 
 wOAMPtr:
 ; hl は使わない（目印）
@@ -1236,7 +1172,7 @@ Orphan:
     ld d, a
     ld a, [hl]
     sub d
-    cp $22              ; GB：タイル tBase〜tBase+$21
+    cp LASTTILE + 1     ; GB：タイル tBase〜tBase+LASTTILE
     jr nc, .no
 .mine
     pop hl
@@ -1333,3 +1269,78 @@ Owner:
     pop hl
     pop bc
     ret
+
+; ---------------------------------------------------------------
+; 担当BU：戦闘アニメの絵を読み込む所（50:40B8〜 の DA80=1 の状態：ld hl,$8000 / call $194A / DA80=2）の代わり。DE＝絵の場所（そのまま渡す）。
+; 白黒GB は 自分のスプライトのタイル（バンク0 の $30〜）と アニメの絵（$8300〜）が同じ所なので、読み込みの間（何フレームか、6A:01 は動かない）
+; 前のフレームの ゲージ・ハート・本・弱点・効きめの印 が 書きかわっていく絵で表示され、ハートから順に欠けたり 別の絵になったりしていた。
+; 読み込む前に 自分のスプライトを OAM の写しと本物の OAM（VBlank の間）から消す。カラーは バンク1 なので何もしない（前と同じ）
+AnimLoad:
+    ld a, [wCGB]
+    and a
+    jr nz, .load
+    push de
+    ld hl, $C000
+    ld b, 40
+    ld a, [tBase]
+    ld d, a
+.sp
+    inc hl
+    inc hl
+    ld a, [hl]          ; タイル
+    dec hl
+    dec hl
+    sub d
+    cp LASTTILE + 1
+    jr nc, .nx
+    ld [hl], 0          ; 写しの y=0
+.nx
+    ld a, l
+    add 4
+    ld l, a
+    dec b
+    jr nz, .sp
+    ; 本物の OAM：読み込みの間は VBlank の転送が止まるので、いま出ている自分のスプライト（タイルで見る）を消す。
+    ; 写しの同じ所に ゲームが次のスプライトを入れていることがあるので、写しではなく 本物の中身で見る
+    ld a, [tBase]
+    ld d, a
+    di
+    ldh a, [$FF40]
+    bit 7, a
+    jr z, .off          ; 画面が消えていれば いつでも書ける（LY が動かないので待たない）
+.vw0
+    ldh a, [$FF44]      ; VBlank の頭（LY=144）から始める（40個を消すのに 5行ほどかかる）
+    cp 144
+    jr nc, .vw0
+.vw
+    ldh a, [$FF44]
+    cp 144
+    jr nz, .vw
+.off
+    ld hl, $FE02
+    ld b, 40
+.vs
+    ld a, [hl]
+    sub d
+    cp LASTTILE + 1
+    jr nc, .vn
+    dec hl
+    dec hl
+    ld [hl], 0          ; y=0
+    inc hl
+    inc hl
+.vn
+    ld a, l
+    add 4
+    ld l, a
+    dec b
+    jr nz, .vs
+    ei
+    pop de
+.load
+    ld hl, $8000
+    call $194A          ; 元の読み込み（バンク5A。もどり先は $4000 のバンク番号＝6A）
+    ld a, 2
+    ld [$DA80], a
+    ret
+

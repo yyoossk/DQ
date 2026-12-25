@@ -1,8 +1,9 @@
 # 担当M：旅の扉（中身は B0_gate.asm。rgbds で組み立ててバンク6Cに入れる）
-#  48 扉の中では右上に「いまの階/全部の階」（例 3/12）をいつも出す（スプライト5つまで。タイルは VBlank の 00:0373 → 00:0098 → 6C:01、
-#     スプライトは毎フレームの 00:043A call $17F7 → 00:00A0 → 6C:02）
-#  担当AR：扉の中で「NNかい」の下に次の階段（おとしあな）の方向の矢印（せってい「かいだんの ほうこう」＝SRAM BFF6 bit3。
-#     タイルは VBlank の 6C:01 → ArrowTile、スプライト35番は 6C:02 → ArrowPrep/ArrowShow。中身は B0_gate.asm）
+#  48 扉の中では右上に「いまの階/全部の階」（例 3/12）をいつも出す。担当SN：ウィンドウ（9C00）に出す（前はスプライトで、
+#     テリーが画面のいちばん上にいると 1行10個の決まりで欠けた）。VBlank の 00:0373 → 00:0098 → 6C:01 で WY/WX/LYC、
+#     STAT 割り込み 00:32C3 → 00:00BE → 6C:04 で 8〜24 行目から下を切る。字は毎フレームの 00:043A call $17F7 → 00:00A0 → 6C:02
+#  担当AR：扉の中で「N/M」の下に次の階段（おとしあな）の方向の矢印（せってい「かいだんの ほうこう」＝SRAM BFF6 bit3。
+#     タイルは VBlank の 6C:01 → ArrowTile、置くのは 6C:02 → ArrowPrep/ArrowRows（担当SN：ウィンドウの 行1・2）。中身は B0_gate.asm）
 #  114 扉の中を歩くと、4歩ごとに手持ちのHPが1回復（FLAG_WALKHEAL=SRAM BFF6 bit0、せっていは担当B）
 import os, subprocess, tempfile
 BANK = 0x6C
@@ -123,6 +124,11 @@ def apply(rom):
     # 00:043A call $17F7 → call $00A0（00:00A0-00A7：call $17F7 / ld hl,$6C02 / rst $10 / ret）
     put(rom, 0x00, 0x043A, [0xCD, 0xA0, 0x00], expect=[0xCD, 0xF7, 0x17])
     put(rom, 0x00, 0x00A0, [0xCD, 0xF7, 0x17, 0x21, 0x02, BANK, 0xD7, 0xC9], expect=[0xFF]*8)
+    # 担当SN：「N/M」と矢印をウィンドウに出す。STAT 割り込み（00:32B9）の C892=1 の飛び先（00:32C3 の表、元は 32C9＝127 行目でスプライトを消す）を
+    # 00:00BE へ：LY が 127 より前なら 6C:04 StatBox（ウィンドウを切る）、127 からは元の 32C9。
+    #   00:00BE-00CB：ldh a,[$44] / cp $7F / jp nc,$32C9 / ld hl,$6C04 / rst $10 / jp $330F
+    put(rom, 0x00, 0x00BE, [0xF0, 0x44, 0xFE, 0x7F, 0xD2, 0xC9, 0x32, 0x21, 0x04, BANK, 0xD7, 0xC3, 0x0F, 0x33], expect=[0xFF]*14)
+    put(rom, 0x00, 0x32C3, [0xBE, 0x00], expect=[0xC9, 0x32])
     # ---- 37 ぬしと再戦 ／ 20 図鑑に出る扉（担当M）
     rem = boss_rooms(rom)
     put(rom, BANK, 0x7D00, rem, expect=[0xFF]*len(rem))

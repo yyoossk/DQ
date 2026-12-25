@@ -23,4 +23,4 @@ GB『ドラゴンクエストモンスターズ テリーのワンダーラン�
 3. `python3 build.py` で out/dqm_kai.gbc ができる。
 4. `python3 mkips.py` で out/patch.ips ができる。2つの元の ROM のどちらに当てても同じになることも確かめる。
 
-v1.10.1 の組み立て結果：パッチ後の ROM の CRC32 は 62C6298B。
+v1.10.2 の組み立て結果：パッチ後の ROM の CRC32 は 8C768F4D。

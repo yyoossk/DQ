@@ -48,7 +48,9 @@ DEF S_WALK EQU $BFF6   ; bit0 扉で歩くと回復（担当M）、bit1 クリ�
 DEF FARMMAX EQU 20     ; 牧場（20の枠。連れ歩き・とうみんも含む）
 
 ; ---------------------------------------------------------------- バンク0：メッセージ番号 0Axx を 62:06 へ
-SECTION "B_msg", ROM0[$3F90]
+; 担当SN：前は ROM0[$3F90] に置いていたが、00:3F52-3FD1 は音の処理のビブラートの表（00:3CF2 が読む。$FF が並ぶ所も表の値＝-1）で、
+; 曲の途中から音が「ポワンポワン」と揺れていた。00:00D0 へ移した（担当I の入口は 00:00A8-00BD、担当SN の STAT の入口は 00:00BE-00CB）
+SECTION "B_msg", ROM0[$00D0]
 MsgHook:
     ld e, l
     ld d, h
@@ -768,13 +770,16 @@ MenuWords:
     jr z, .defer
     ld a, e
     or a
-    jr z, .draw
+    jr z, .fresh
     GETAZ
     and $F8
     cp $B8
     jr z, .draw
     ld e, 1
     jr PutWords
+.fresh                    ; 担当MT：メニューを描き直す前の画面（BG）がまだ出ているとき（とくぎ・どうぐ を使った文「キズが かいふくした！」の窓など）は
+    call WordCellBlank    ;   あとで描く。会話の窓の字は タイル B0-D3（2行目は C2-D3）なので、いま描くと 窓を写し終えるまでの数コマ
+    jr nz, .defer         ;   「キズが かいあずかりせっていまんたん」と出ていた。メニューを開いた直後（07:696C が画面を全部 E0 にした）だけ すぐ描く
 .draw
     ld e, 1
     jr Words.e            ; ふだん：描いて C500 に置く
@@ -933,6 +938,22 @@ BgAddr:
     or c
     ld l, a
     pop de
+    ret
+
+; 担当MT：Z なら 画面（BG）の 行0列0（メニューの窓の左上）と 行5列2（あずかり の字）が どちらも空白 E0
+;（メニューを開いた直後：07:696C が BG を全部 E0 にしている）。NZ なら 前の画面（メニュー・文の窓など）がまだ出ている。A・C・HL は壊れる
+WordCellBlank:
+    ld hl, $C500
+    call .one
+    ret nz
+    ld hl, $C500 + 5*32 + 2
+.one
+    call BgAddr
+.w  ldh a, [$FF41]        ; STAT のモード 0・1 で読む（そのあとのモード 2 も読める）
+    and 2
+    jr nz, .w
+    ld a, [hl]
+    cp $E0
     ret
 
 ; NZ なら 右の小窓は2行（ちゅうだん／いどう もある：扉の中・町。07 の Slot6 と同じ決まり）。A は壊れる

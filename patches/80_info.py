@@ -970,7 +970,7 @@ def apply(rom):
     assert len(fc) <= 32
     put(rom, 0, FARCALL, fc, expect=[0xFF] * len(fc))
     en, EL = asm(ENTRY_SRC, 0x00A8)
-    assert 0x00A8 + len(en) <= 0x00E0
+    assert 0x00A8 + len(en) <= 0x00BE   # 担当SN：00:00BE-00CB は担当SN の STAT の入口、00:00D0-00DC は担当B の MsgHook
     put(rom, 0, 0x00A8, en, expect=[0xFF] * len(en))
     # 07:4A52 ld hl,$C90E / inc (hl) → call ENT_A / nop
     put(rom, 0x07, 0x4A52, [0xCD, EL['ENT_A'] & 255, EL['ENT_A'] >> 8, 0x00], expect=[0x21, 0x0E, 0xC9, 0x34])

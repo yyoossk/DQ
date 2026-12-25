@@ -15,6 +15,10 @@ def build(only=None, debug=False, out=os.path.join(ROOT,'out','dqm_kai.gbc')):
     # そこが FF（空きバンク 70・73〜7F など）だと、割り込みのあと 7F→5F などの違うバンクへ戻って固まっていた（例：50→71→50 の戻りで 70）
     for bk in range(1, len(rom)//0x4000):
         if rom[bk*0x4000]==0xFF: rom[bk*0x4000]=bk
+    # 担当SN：音の処理（00:3706-3FF3）と その表は元のままでなければならない。00:3F52-3FD1 のビブラートの表には $FF の並ぶ所があり、
+    # 空きと間違えて 00:3F90 にコードを置いたため、曲の途中から音が揺れていた（「広野を行く」の50秒あたり）
+    base=open(BASE,'rb').read()
+    assert rom[0x3700:0x3FF4]==base[0x3700:0x3FF4], '音の処理 00:3700-3FF3 が書き換えられている'
     if debug: rom[0x3E4]=0x20   # テスト用：A+B+SELECT でデバッグモード（リリースには入れない）
     # ヘッダーのチェックサム
     c=0

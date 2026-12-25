@@ -5,6 +5,7 @@ SECTION "gate", ROMX[$4000], BANK[$6C]
     dw VBlankHook        ; 01
     dw SpriteHook        ; 02
     dw DexWhere          ; 03 担当M：20 図鑑に出る扉（E=種類 → MSGBUF に文。85_dex62.py の START から）
+    dw StatBox           ; 04 担当SN：STAT 割り込み（00:00BE から）。ウィンドウの「N/M」・矢印を 8〜24 行目で切る
 
 ; 01:5A51 から呼ばれる（扉の中で1歩ごと）。元の「C92E を1つ増やす」も行う
 WalkStep:
@@ -68,96 +69,114 @@ WalkStep:
     jr nz, .loop
     ret
 
-; ---- 48 扉の中では、画面の右上に「N/M」（いまの階／全部の階）をいつも出す（スプライト 36〜39 番と 34 番の5つまで）
-; 文字の絵は VRAM バンク1 のタイル E0-EA（数字0-9・／）に置く（フィールドではバンク1 は使われていない。
-; 担当J の戦闘用はバンク1 の 00-20）。窓の文字のタイル（バンク0 B0-D3）には触らない。
-; 白黒GB・スーパーGB（C81D=0）では VRAM バンク1 がないので、バンク0 の OBJ タイル 14-17（8140-817F）と 7E を使う
-; （N の十・一の位、M の十・一の位、7E＝／。14-17 は主人公 00-13 と宝箱 18-1F の間で、起動時に消されたあとは どの場面でも書かれず
-;   スプライトにも使われていない所。担当FL が VRAM への書き込みを記録して選んだ）。見た目・位置・出し方はカラーと同じ。
-DEF T0   EQU $E0         ; 「0」のタイル（バンク1）
-DEF ATTR EQU $08         ; スプライトの属性：VRAM バンク1・パレット0
-DEF OAMS EQU $C090       ; スプライトの写しの 36〜39 番（フィールドでは使われていない）
-DEF FLY  EQU 16          ; 画面の y=0
-DEF FLX  EQU 136         ; 画面の x=128（矢印の位置の基準。字は右につめて x=159 まで）
-DEF FLXR EQU 160         ; いちばん右の字の x（画面の x=152〜159）
-DEF OAM34 EQU $C088      ; スプライト 34 番（フィールドでは使われていない。担当GT が5つ目の字に使う）
-DEF FLSLOT EQU $DEEB     ; 担当GT：PutCh の作業（何番目の枠か。その場かぎり）
-DEF FLXPOS EQU $DEEC     ; 担当GT：PutCh の作業（次の字の x。その場かぎり）
-DEF GTSL EQU $7E         ; 白黒GB：「／」のタイル（バンク0 の OBJ 7E。7F の矢印と同じく、窓を開くと元のゲームが読み込み直す所で、歩いている間は使われない）
-DEF FLSTEADY EQU $DE9E   ; 「N/M」を出してよい状態が続いたフレームの数（0〜4。その場かぎり）
-DEF FLMASK EQU $DE9F     ; 白黒GB：タイル 14・15・7E・16・17 のうち、いまの階の絵を書き終えたもの（bit0〜4。その場かぎり）
-DEF FLCM EQU $DE9A       ; カラー：バンク1 の E0-EA のうち書き終えたもの（DE9A bit0-7＝E0-E7、DE9B bit0-2＝E8-EA。フィールドの外で0）
-DEF GT0  EQU $14         ; 白黒GB：N の十の位のタイル（バンク0、8140）。15＝N の一の位、16＝M の十の位、17＝M の一の位（／は GTSL）
-DEF GATTR EQU $00        ; 白黒GB：属性（OBP0。カラーの パレット0 と同じく 1＝白地・3＝黒い字）
+; ---- 48 扉の中では、画面の右上に「N/M」（いまの階／全部の階）をいつも出す
+; 担当SN：前はスプライト（36〜39 番と 34 番）で出していたが、テリーが画面のいちばん上にいると、テリーとついてくるモンスター
+;   （1人 8x8 を横に2つ×4人＝8個）と同じ行に並び、1本の走査線にスプライト10個までの決まりで「N/M」の字が欠けていた。
+;   そこで「N/M」と矢印（かいだん・たから）は ウィンドウ（窓のレイヤー）に出す。スプライトは1つも使わない。
+;   ・ウィンドウの地図 9C00 の 行0 列0〜k-1 に字（k＝3〜5）、行1・行2 の列0 に矢印。
+;     字は元のゲームの下の帯（LV: 9 など）と同じフォントのタイル（バンク0 の F0-F9 数字・E5 ／。扉の中ではいつも読み込まれている）、
+;     色も帯と同じ BG パレット7（カラー）。矢印はカラー＝バンク1 の EC・EB、白黒GB・SGB＝バンク0 の BG タイル 7F・7D（9400-97FF は
+;     扉の中では使われていない所）
+;   ・VBlank（BoxApply）で WY=0・WX＝右につめた位置、LYC=6 にする。STAT 割り込み（C892=1 の 00:32C9 の前の 00:00BE → 6C:04 StatBox）
+;     で 7 行目の HBlank に WX を矢印の列（x=152）へ（矢印がなければ画面の外）、矢印の最後の行で画面の外へ、LYC を元の 127 に戻す。
+;     127 行目からは元の処理（スプライトを消す）のまま
+;   ・元のゲームがウィンドウを使っているとき（画面の切り替え中は FFB6=$80 で下の帯をウィンドウに出す）は出さない
+;   ・9C00 に字を書くのは、出し始める最初のフレーム（FLSTEADY=4）だけ（SpriteHook。STAT を見て1バイトずつ）
+DEF BOXK   EQU $DE9A     ; 出している字の数（0＝出さない）。SpriteHook が決め、VBlank の BoxApply が見る
+DEF BOXR   EQU $DE9B     ; 矢印の行の数（0〜2）
+DEF BOXSTG EQU $DE9F     ; STAT 割り込みの段（0＝字の行の終わりを待つ 1＝矢印の行の終わりを待つ）
+DEF BOXON  EQU $DEEB     ; 1＝LYC を書きかえている（出さなくなったら 127 に戻す）
+DEF FLSTEADY EQU $DE9E   ; 「N/M」を出してよい状態が続いたフレームの数（0〜4、5＝出している。その場かぎり）
+DEF BOXPAL EQU $07       ; カラー：ウィンドウの字の属性（BG パレット7＝下の帯と同じ、バンク0）
+DEF BOXPAL1 EQU $0F      ; カラー：矢印の属性（BG パレット7、バンク1）
+DEF FONT0  EQU $F0       ; 数字 0 のタイル（バンク0、8F00）
+DEF FONTSL EQU $E5       ; ／ のタイル（バンク0、8E50）
 
-; VBlank の中（00:0098 から）：扉の中のフィールドなら、毎フレーム1枚ずつ（16フレームで一回り）
-; バンク1 のタイル E0-EA を書き直す（1回16バイトなので VBlank に収まる）
+; VBlank の中（00:0098 から。00:1602 が WY・WX を書いたあと）
 VBlankHook:
     call BusyHide        ; 階の切り替え（暗転・明転・落ちる動き）が始まったら、その VBlank で丸ごと消す
     call ArrowTile       ; 担当AR：階段の方向の矢印のタイルを、向きが変わったときだけ書き直す
-    ld a, [$C81D]
-    or a
-    jp z, DmgTiles       ; 白黒GB・スーパーGB はバンク0 のタイル 14-17・7E
-    ld a, [$C88A]
-    cp 1
-    jr z, .field
-    xor a                ; フィールドの外（タイトル・戦闘など）：書き終えた印を消す（電源を入れた直後・
-    ld [FLCM], a         ; ちゅうだんからの再開では、バンク1 の E0-EB がまだ書かれていないため）
-    ld [FLCM+1], a
-    ret
-.field
-    ld a, [$C969]
-    cp 1
+BoxApply:                ; 担当SN：ウィンドウの「N/M」と矢印
+    ld a, [$C892]
+    cp 1                 ; ふだんのフィールド（127 行目でスプライトを消す）でなければ触らない
     ret nz
-    ld a, [$C8A6]        ; フレームの数
-    and 15
-    cp 11                ; 担当GT：E0-E9 数字・EA ／ の11枚
-    ret nc
-    push af
-    call SetCgbBit       ; FLCM の そのビットを立てる
-    pop af
-    ld l, a
-    ld h, 0
-    add hl, hl
-    add hl, hl
-    add hl, hl
-    add hl, hl           ; HL = 番号 × 16
-    ld de, Glyphs
-    add hl, de
-    ld d, h
-    ld e, l              ; DE = 絵
-    swap a
-    ld l, a
-    ld h, $8E            ; HL = $8E00 + 番号 × 16
-    ldh a, [$FF4F]
-    push af
+    ldh a, [$FFB6]
+    inc a                ; 元のゲームがウィンドウを使っている（画面の切り替え中など）
+    jr nz, .off
+    ld a, [BOXK]
+    or a
+    jr z, .off
+    ld b, a
+    ld a, 7 + 160
+.x  sub 8
+    dec b
+    jr nz, .x
+    ldh [$FF4B], a       ; WX：右につめる
+    xor a
+    ldh [$FF4A], a       ; WY = 0
+    ld [BOXSTG], a
+    ld a, 6
+    ldh [$FF45], a       ; LYC = 6（7 行目の HBlank を待つ）
     ld a, 1
-    ldh [$FF4F], a
-    ld c, 16
-.g  ld a, [de]
-    inc de
-    ld [hl+], a
-    dec c
-    jr nz, .g
-    pop af
-    ldh [$FF4F], a
+    ld [BOXON], a
+    ret
+.off
+    ld a, [BOXON]
+    or a
+    ret z
+    xor a
+    ld [BOXON], a
+    ld a, $7F
+    ldh [$FF45], a       ; 元の LYC
     ret
 
-; FLCM（12ビット）の A 番のビットを立てる
-SetCgbBit:
-    ld hl, FLCM
-    cp 8
-    jr c, .lo
-    sub 8
-    inc hl
-.lo inc a
+; 担当SN：STAT 割り込み（C892=1 で LY<127 のとき、00:00BE から）。A・HL・BC は壊してよい（00:32B9 が積んでいる）
+StatBox:
+    ld a, [BOXSTG]
+    or a
+    jr nz, .s1
+    ld b, 7              ; 字の行（0〜7 行目）の終わり
+    call .wait
+    ld a, [BOXR]
+    or a
+    jr z, .end
+    ld a, 7 + 152
+    ldh [$FF4B], a       ; 矢印の列（x=152〜159）
+    ld a, [BOXR]
+    add a
+    add a
+    add a
+    add 6                ; 矢印1つ＝14、2つ＝22
+    ldh [$FF45], a
+    ld a, 1
+    ld [BOXSTG], a
+    ret
+.s1
+    ld a, [BOXR]
+    add a
+    add a
+    add a
+    add 7                ; 矢印の最後の行（15 か 23）
     ld b, a
-    ld a, $80
-.sh rlca
-    dec b
-    jr nz, .sh
-    or [hl]
-    ld [hl], a
+    call .wait
+.end
+    ld a, $FF
+    ldh [$FF4B], a       ; ウィンドウを画面の外へ
+    ld a, $7F
+    ldh [$FF45], a       ; 元の LYC（127 行目でスプライトを消す）
+    ld a, 2
+    ld [BOXSTG], a
+    ret
+.wait                    ; LY が B 以上になり、HBlank（モード0）になるまで待つ（遅れて来たときも固まらない）
+    ldh a, [$FF40]       ; 画面が止まっている（LCDC bit7=0：戦闘の前などで元のゲームが止める。LY は 0 のまま）なら待たない
+    rlca
+    ret nc
+    ldh a, [$FF44]
+    cp b
+    jr c, .wait
+.w2 ldh a, [$FF41]
+    and 3
+    jr nz, .w2
     ret
 
 ; 毎フレームのフィールドの処理（00:043A call $17F7 → 00:00A0）のあとに呼ばれる
@@ -176,6 +195,9 @@ SpriteHook:
     ld a, [$C850]        ; 暗転・明転の途中（C850≠0）は出さない。明るくなりきってから丸ごと出す
     or a
     jp nz, .hide
+    ldh a, [$FFB6]       ; 担当SN：元のゲームがウィンドウを使っている間（画面の切り替え）は出さない
+    inc a
+    jp nz, .hide
     call ArrowPrep       ; 担当AR：階段の方向（せってい オンなら ARWANT・ARSTATE を決める）
     ld hl, FLSTEADY      ; 出してよい状態が 4 フレーム続いてから出す（階に着いた直後に窓が開くときなど、
     ld a, [hl]           ; 1 フレームだけ出てすぐ消える ちらつきを防ぐ）
@@ -184,72 +206,25 @@ SpriteHook:
     inc [hl]
     jp .hide2
 .steady
-    ld a, [$C81D]
-    or a
-    jr nz, .cgb
-    ld a, [FLMASK]       ; 白黒GB：5枚とも いまの階の絵を書き終えるまで出さない
-    and $1F
-    cp $1F
-    jp nz, .hide2
-    jr .disp
-.cgb
-    ld a, [FLCM]         ; カラー：E0-EA の11枚を書き終えるまで出さない（再開の直後に欠けて出ていた）
-    inc a
-    jp nz, .hide2
-    ld a, [FLCM+1]
-    and $07
-    cp $07
-    jp nz, .hide2
-.disp                    ; 担当GT：「いまの階/全部の階」（例 3/12）を右につめて置く（右から：Mの一の位・Mの十の位・／・Nの一の位・Nの十の位）
-    call ArrowShow       ; 担当AR
+    jr nz, .disp
+    inc [hl]             ; 5＝出している
+    call BoxCells        ; 出し始め：9C00 に字と矢印を書く
+.disp
     call FloorNM         ; B,C = いまの階 N の十・一の位、D,E = 全部の階 M の十・一の位
-    xor a
-    ld [FLSLOT], a
-    ld a, FLXR
-    ld [FLXPOS], a
-    ld a, e
-    ld h, GT0+3
-    call PutCh
-    ld a, d
-    or a
-    jr z, .m1
-    ld h, GT0+2
-    call PutCh
-.m1
-    ld a, 10             ; ／
-    ld h, GTSL
-    call PutCh
-    ld a, c
-    ld h, GT0+1
-    call PutCh
-    ld a, b
-    or a
-    jr z, .bl
-    ld h, GT0
-    call PutCh
-.bl                      ; 残りの枠は見えない形（y=0）で、自分のしるし（タイル・属性）だけ置く
-    ld a, [FLSLOT]
-    cp 5
-    ret nc
-    call SlotPtr
-    xor a
-    ld [hl+], a
-    ld [hl+], a
-    ld a, [$C81D]
-    or a
-    ld a, GT0+3
-    ld b, GATTR
-    jr z, .blg
-    ld a, T0
-    ld b, ATTR
-.blg
-    ld [hl+], a
-    ld [hl], b
-    jr .bl
-.hide                    ; 自分が出したものだけ消す
+    ld a, 3
+    inc b
+    dec b
+    jr z, .k1
+    inc a
+.k1 inc d
+    dec d
+    jr z, .k2
+    inc a
+.k2 ld [BOXK], a
+    jp ArrowRows         ; BOXR を決める
+.hide                    ; 消す
     xor a
     ld [FLSTEADY], a
-    ld [FLMASK], a
     ld [ARSTATE], a      ; 担当AR：矢印も消し、次に出すときはタイルを書き直す
     dec a
     ld [ARHAVE], a
@@ -257,108 +232,114 @@ SpriteHook:
     ld [TRHAVE], a
     ld [TRWANT], a
 .hide2
-    call ArrowOff        ; 担当AR
-    ld hl, OAMS + 3*4 + 2   ; 39番（いつも M の一の位）が自分のものなら 36〜39 番を消す
-    call IsMine
-    jr nz, .h34
-    ld hl, OAMS
     xor a
-    ld c, 16
-.h  ld [hl+], a
-    dec c
-    jr nz, .h
-.h34
-    ld hl, OAM34 + 2        ; 34番も 自分のものなら消す
-    call IsMine
-    ret nz
-    ld hl, OAM34
-    xor a
-    ld [hl+], a
-    ld [hl+], a
-    ld [hl+], a
-    ld [hl], a
+    ld [BOXK], a
+    ld [BOXR], a
     ret
 
-; HL = スプライトのタイルの所（+2）。自分の「N/M」の字なら Z（カラー：属性 08 でタイル E0-EA、
-; 白黒：属性 00 でタイル 14-17 か 7E）。A・HL は壊れる
-IsMine:
-    ld a, [hl+]
-    push af
-    ld a, [hl]
-    ld l, a                 ; L = 属性
-    pop af                  ; A = タイル
-    ld h, a
+; 担当SN：9C00（ウィンドウの地図）の 行0 に「N/M」、行1・2 の列0 に矢印のタイルを書く（カラーは属性も）。
+; フィールドの処理の中なので、1バイトずつ STAT を見て書く
+BoxCells:
+    call FloorNM
+    ld hl, $9C00
+    ld a, b
+    or a
+    jr z, .n1
+    add FONT0
+    call .put
+.n1 ld a, c
+    add FONT0
+    call .put
+    ld a, FONTSL
+    call .put
+    ld a, d
+    or a
+    jr z, .m1
+    add FONT0
+    call .put
+.m1 ld a, e
+    add FONT0
+    call .put
+    ld a, [ARMODE]       ; 行1：かいだん（たから だけのときは たから）、行2：たから
+    ld b, ART_C
+    ld c, ART_G
+    bit 0, a
+    jr nz, .a1
+    ld b, TRT_C
+    ld c, TRT_G
+.a1 ld hl, $9C20
+    call .arw
+    ld b, TRT_C
+    ld c, TRT_G
+    ld hl, $9C40
+.arw                     ; HL に 矢印（B＝カラーのタイル、C＝白黒のタイル）
     ld a, [$C81D]
     or a
-    jr z, .g
-    ld a, l
-    cp ATTR
-    ret nz
-    ld a, h
-    cp T0
-    jr c, .no
-    cp T0+11
-    jr nc, .no
-    xor a
-    ret
-.g  ld a, l
-    cp GATTR
-    ret nz
-    ld a, h
-    cp GTSL
+    ld a, c
+    jr z, .v
+    ld a, b
+    call .v
+    dec hl
+    ld a, BOXPAL1
+    jr .attr
+.put                     ; HL に 字 A（カラーは 属性 BOXPAL も）、HL を1つ進める
+    call .v
+    ld a, [$C81D]
+    or a
     ret z
-    cp GT0
-    jr c, .no
-    cp GT0+4
-    jr nc, .no
+    dec hl
+    ld a, BOXPAL
+.attr                    ; 属性はバンク1（割り込みの中の元の処理が VBK=0 のつもりで書かないよう di の間だけ）
+    push af
+    di
+    ld a, 1
+    ldh [$FF4F], a
+    pop af
+    call .v
     xor a
+    ldh [$FF4F], a
+    ei
     ret
-.no or 1
+.v  push af
+.vw ldh a, [$FF41]
+    and 2
+    jr nz, .vw           ; モード2・3 の間は待つ
+    pop af
+    ld [hl+], a
     ret
 
-; A = 字（0〜9 数字、10 ／）、H = 白黒GB のときのタイル。FLSLOT 番目の枠に置き、x を 8 左へ。BC・DE は壊さない
-PutCh:
-    push bc
-    push de
-    ld b, a
-    ld a, [$C81D]
-    or a
-    jr z, .g
+; 担当SN：BOXR（矢印の行の数）を決める。矢印のタイルが書けていないものは出さない
+ArrowRows:
+    ld b, 0
+    ld a, [ARSTATE]
+    cp 1
+    jr nz, .set
+    ld a, [ARMODE]
+    ld c, a
+    bit 0, c
+    jr z, .tonly
+    ld a, [ARHAVE]       ; 行1＝かいだん
+    cp 9
+    jr nc, .set
+    inc b
+    bit 1, c
+    jr z, .set
+    ld a, [TRHAVE]       ; どちらも：行2＝たから
+    cp 9
+    jr nc, .set
+    inc b
+    jr .set
+.tonly
+    bit 1, c
+    jr z, .set
+    ld a, [TRHAVE]       ; たから だけ：行1＝たから
+    cp 9
+    jr nc, .set
+    inc b
+.set
     ld a, b
-    add T0
-    ld c, ATTR
-    jr .go
-.g  ld a, h
-    ld c, GATTR
-.go
-    ld b, a
-    call SlotPtr
-    ld a, FLY
-    ld [hl+], a
-    ld a, [FLXPOS]
-    ld [hl+], a
-    sub 8
-    ld [FLXPOS], a
-    ld a, b
-    ld [hl+], a
-    ld [hl], c
-    pop de
-    pop bc
+    ld [BOXR], a
     ret
-
-; HL = FLSLOT 番目の枠（39・38・37・36・34 番の順）。FLSLOT を1つ進める。A・DE は壊れる
-SlotPtr:
-    ld a, [FLSLOT]
-    ld e, a
-    inc a
-    ld [FLSLOT], a
-    ld d, 0
-    ld hl, SlotTab
-    add hl, de
-    ld l, [hl]
-    ld h, $C0
-    ret
-SlotTab: db $9C, $98, $94, $90, $88
 
 ; VBlank ごと：暗転・明転の途中（C850≠0）か、動けない場面（C8EB の bit2 以外）なら、自分の「N/M」を消す。
 ; 階の切り替えでは毎フレームのフィールドの処理（SpriteHook）が止まるので、ここで消さないと落ちる動きの間に残っていた
@@ -397,114 +378,29 @@ FloorNM:
     jr .t
 .o  ld c, a
     ret
-
-; 白黒GB・スーパーGB の VBlank：扉の中のフィールドで、動ける場面なら、5枚（タイル 14 Nの十・15 Nの一・7E ／・
-; 16 Mの十・17 Mの一）のうち1枚（16バイト）を いまの階の絵で書き直し、FLMASK のそのビットを立てる（8フレームで一回り）。
-; 1バイトずつ STAT を見て、画面を描いている最中（モード3）には書かない
-DmgTiles:
-    ld a, [$C88A]
-    cp 1
-    ret nz
-    ld a, [$C969]
-    cp 1
-    ret nz
-    ld a, [$C850]
-    or a
-    ret nz
-    ld a, [$C8EB]
-    and $FB
-    ret nz
-    ld a, [$C8A6]        ; フレームの数
-    and 7
-    cp 5
-    ret nc
-    ld [$DE9D], a        ; （その場かぎりの作業：k）
-    call FloorNM
-    ld a, [$DE9D]
-    ld hl, $8000 + GT0 * 16
-    or a
-    jr z, .k0
-    ld hl, $8000 + (GT0+1) * 16
-    dec a
-    jr z, .k1
-    ld hl, $8000 + GTSL * 16
-    dec a
-    jr z, .k2
-    ld hl, $8000 + (GT0+2) * 16
-    dec a
-    ld a, d              ; 3：M の十の位
-    jr z, .glyph
-    ld hl, $8000 + (GT0+3) * 16
-    ld a, e              ; 4：M の一の位
-    jr .glyph
-.k0 ld a, b              ; 0：N の十の位
-    jr .glyph
-.k1 ld a, c              ; 1：N の一の位
-    jr .glyph
-.k2 ld a, 10             ; 2：／
-.glyph
-    push hl
-    swap a               ; A = 絵の番号 × 16（0〜10 なので収まる）
-    ld l, a
-    ld h, 0
-    ld de, Glyphs
-    add hl, de
-    ld d, h
-    ld e, l              ; DE = 絵
-    pop hl
-    ld c, 16
-.g  ldh a, [$FF41]
-    and 2
-    jr nz, .g            ; モード2・3 の間は待つ
-    ld a, [de]
-    ld [hl+], a
-    inc de
-    dec c
-    jr nz, .g
-    ld a, [$DE9D]        ; FLMASK |= 1 << k
-    ld b, a
-    inc b
-    ld a, $80
-.sh rlca
-    dec b
-    jr nz, .sh
-    ld hl, FLMASK
-    or [hl]
-    ld [hl], a
-    ret
-
 ; ======================================================================
 ; 担当AR：扉の中で、次の階段（おとしあな）の方向を「N/M」の下に矢印1つで出す
 ; （せってい「かいだんの ほうこう」＝ SRAM BFF6 bit3、1=する。はじめは しない）。
 ; 向きは元のゲームの ももんじゃのしっぽ（03:6CCF）と同じ計算（0＝階段の上 1← 2→ 3↑ 4↖ 5↗ 6↓ 7↙ 8↘）。
-; スプライト 35 番（C08C、フィールドでは使われていない）。いちばん後ろの番号なので、1行10個をこえても
-; ほかの人・宝箱ではなく この矢印のほうが消える。出す・消すの決まりは「N/M」と同じ（いっしょに出る）。
-; タイル：カラー＝VRAM バンク1 の EC（8EC0）、白黒GB・SGB＝バンク0 の OBJ タイル 7F（87F0）。
-;   7F は窓を開いたときに元のゲームが 70-7F を読み込み直す所（扉の中の窓は 70-74 だけ使う）。扉の中を歩いている間は
-;   使われず書かれない（VRAM への書き込みと OAM を記録して確かめた）。窓・戦闘のあとは ARHAVE=FF にして書き直す。
-;   もしほかのスプライト（0〜34 番）が 7F を使っていたら、その間は書かず出さない。
+; 担当SN：矢印も「N/M」と同じウィンドウ（9C00 の 行1 の列0、x=152〜159・y=8〜15）に出す（前はスプライト 35 番で、1行10個の決まりで消えることがあった）。
+; タイル：カラー＝VRAM バンク1 の EC（8EC0）、白黒GB・SGB＝バンク0 の BG タイル 7F（97F0。9400-97FF は扉の中のフィールドでは
+;   地図にも窓にも使われていない所）。窓・戦闘のあとは ARHAVE=FF にして書き直す。
 DEF ARWANT  EQU $DE8B    ; 出したい矢印（0〜8、FF＝まだ。担当MA：ArrowPrep がマスの中心で計算する）
 DEF ARHAVE  EQU $DE8C    ; タイルに書いてある矢印（FF＝まだ）
 DEF ARSTATE EQU $DE8D    ; 1＝出す（せってい オン・扉の中で動ける場面）。その場かぎり
-DEF AROAM   EQU $C08C    ; スプライト 35 番
 DEF ART_C   EQU $EC      ; カラーのタイル（バンク1）
-DEF ART_G   EQU $7F      ; 白黒GB・SGB のタイル（バンク0）
-DEF ARY     EQU FLY + 8  ; 画面の y=8〜15（「N/M」のすぐ下）
-DEF ARX     EQU FLX + 20 ; 画面の x=148〜155（前の「かい」の下と同じ所。右につめた「N/M」の M の下あたり）
+DEF ART_G   EQU $7F      ; 白黒GB・SGB のタイル（バンク0 の BG タイル 7F＝97F0）
 ; 担当MA：せってい「かいだん・たからの ほうこう」（しない／かいだん／たから／どちらも。BFF6 bit3＝かいだん、BFF5 bit4＝たから）。
 ;   たから＝その階に残っている宝箱（D793 の表、[0] bit7＝開けた）のうち いちばん近いものの方向（たからのちず 6B:4040 と同じ決め方）。
 ;   絵は階段と同じ矢印の 白黒を逆にしたもの（黒地に白い矢印）。宝箱が残っていなければ出さない。
-;   1つ目の場所（35 番・y=8〜15）：かいだん（たから だけのときは たから）。どちらも のときは たから を 33 番（y=16〜23、同じ x）に。
-;   33 番は ふだんのフィールドでは使われていない所（扉の中を歩いて OAM を記録して確かめた。0〜15 と 34〜39 だけ）。
-;   ほかのものが 33 番を使っていたら（自分の絵でない y≠0）その間は出さない。
+;   1つ目の場所（ウィンドウの行1・y=8〜15）：かいだん（たから だけのときは たから）。どちらも のときは たから を 行2（y=16〜23）に。
 DEF ARMODE  EQU $DECF    ; bit0 かいだん・bit1 たから（ArrowPrep が せってい から作る。その場かぎり）
 DEF TRHAVE  EQU $DECE    ; たからの矢印のタイルに書いてある向き（0〜8。$80＝宝箱がない、FF＝まだ）
 DEF TRWANT  EQU $DE99    ; 出したい たからの向き（0〜8、$80 なし、FF まだ）。ArrowPrep（毎フレームのフィールドの処理）がマスの中心で計算し、
                          ; VBlank の ArrowTile はタイルを書くだけ（VBlank の中で計算すると時間が足りず、右上の「N/M」の上の行が欠けた）。
                          ; まんたん の FL と同じ所（まんたんはメニューの中だけで、ここは扉の中のフィールドだけ）
-DEF TROAM   EQU $C084    ; スプライト 33 番
 DEF TRT_C   EQU $EB      ; カラーのタイル（バンク1。担当GT が使わなくなった所）
-DEF TRT_G   EQU $7D      ; 白黒GB・SGB のタイル（バンク0。7E・7F と同じく 窓を開くと元のゲームが読み込み直す所で、歩いている間は使われない）
+DEF TRT_G   EQU $7D      ; 白黒GB・SGB のタイル（バンク0 の BG タイル 7D＝97D0）
 
 ; SpriteHook から（扉の中のフィールドで動ける場面のとき毎フレーム）：出すかどうか（ARSTATE）を決める
 ArrowPrep:
@@ -527,30 +423,6 @@ ArrowPrep:
     ld [ARMODE], a
     or a
     jr z, .no
-    ld a, [$C81D]
-    or a
-    jr nz, .ok
-    ld hl, $C000         ; 白黒GB：ほかのスプライト（0〜32 番。33・34 は自分たち）がタイル 7F・7D を使っていたら出さない
-    ld c, 33
-.scan
-    ld a, [hl+]
-    ld b, a              ; y
-    inc hl
-    ld a, [hl+]
-    inc hl
-    cp ART_G
-    jr z, .use
-    cp TRT_G
-    jr nz, .nx
-.use
-    ld a, b
-    or a
-    jr z, .nx
-    cp 160
-    jr c, .no
-.nx dec c
-    jr nz, .scan
-.ok
     ld a, 1
     ld [ARSTATE], a
     ; 担当MA：向き（かいだん ARWANT・たから TRWANT）は マスの中心に立ったとき（と まだ計算していないとき）だけ計算する。
@@ -605,125 +477,9 @@ ArrowPrep:
     ld [TRWANT], a
     ret
 
-; 「N/M」を出すフレームに：矢印のタイルが書けていれば 35 番に置く。まだなら消す
-ArrowShow:
-    ld a, [ARSTATE]
-    cp 1
-    jr nz, ArrowOff
-    push bc
-    push de
-    ld a, [ARMODE]
-    ld c, a
-    bit 0, c
-    jr z, .tonly
-    ld a, [ARHAVE]       ; 35 番＝かいだん
-    cp 9
-    jr nc, .off35
-    ld d, ART_C
-    ld e, ART_G
-    call .put35
-    jr .second
-.tonly
-    ld a, [TRHAVE]       ; たから だけ：35 番＝たから
-    cp 9
-    jr nc, .off35
-    ld d, TRT_C
-    ld e, TRT_G
-    call .put35
-    jr .off33
-.off35
-    call Off35
-.second
-    bit 1, c
-    jr z, .off33
-    ld a, [TRHAVE]       ; どちらも：33 番＝たから
-    cp 9
-    jr nc, .off33
-    ld hl, TROAM + 2
-    call IsMineAr
-    jr z, .put33
-    ld a, [TROAM]        ; ほかのものが使っていれば出さない
-    or a
-    jr nz, .done
-.put33
-    ld hl, TROAM
-    ld a, ARY + 8
-    ld d, TRT_C
-    ld e, TRT_G
-    call .put
-    jr .done
-.off33
-    call Off33
-.done
-    pop de
-    pop bc
-    ret
-.put35
-    ld hl, AROAM
-    ld a, ARY
-.put                     ; HL=スプライト A=y D=カラーのタイル E=白黒のタイル
-    ld [hl+], a
-    ld a, ARX
-    ld [hl+], a
-    ld a, [$C81D]
-    or a
-    jr z, .g
-    ld a, d
-    ld [hl+], a
-    ld [hl], ATTR
-    ret
-.g  ld a, e
-    ld [hl+], a
-    ld [hl], GATTR
-    ret
-
-; 35 番・33 番が自分の矢印なら消す（A・HL・B は壊れる。C・DE は壊さない）
-ArrowOff:
-    call Off35
-Off33:
-    ld hl, TROAM + 2
-    call IsMineAr
-    ret nz
-    ld hl, TROAM
-    jr ClrSpr
-Off35:
-    ld hl, AROAM + 2
-    call IsMineAr
-    ret nz
-    ld hl, AROAM
-ClrSpr:
-    xor a
-    ld [hl+], a
-    ld [hl+], a
-    ld [hl+], a
-    ld [hl], a
-    ret
-
-; HL = スプライトのタイルの所（+2）。自分の矢印（かいだん・たから）なら Z（A・B は壊れる）
-IsMineAr:
-    ld a, [hl+]
-    ld b, [hl]
-    cp ART_C
-    jr z, .c
-    cp TRT_C
-    jr nz, .g
-.c  ld a, b
-    cp ATTR
-    ret
-.g  cp ART_G
-    jr z, .gg
-    cp TRT_G
-    ret nz
-.gg ld a, b
-    cp GATTR
-    ret
-
 ; VBlank ごと：扉の中のフィールドで動ける場面のとき、ARWANT（かいだん）・TRWANT（たから）が ARHAVE・TRHAVE と違えば
 ; タイルを書き直す（16バイト。1バイトずつ STAT を見て、画面を描いている最中（モード2・3）には書かない）。
-; 担当MA：向きの計算は ArrowPrep（毎フレームのフィールドの処理）に移した。元の VBlank はもう ほぼ使い切っていて（担当M の
-;   E0-EA を書くフレームは 153 行目まで）、ここで向きを計算したり 2枚書いたりすると、右上の「N/M」のいちばん上の行の
-;   スプライトが欠けた（VBlank の 00:1613 が LCDC を書く前に 0 行目を描き始める）。そこで ここは
-;   担当M・担当FL がタイルを書かないフレーム（カラー C8A6 の下4ビットが 11〜15、白黒 下3ビットが 5〜7）に 1枚だけ書く
+; 担当MA：向きの計算は ArrowPrep（毎フレームのフィールドの処理）に移した（VBlank の中で計算すると時間が足りなかった）
 ArrowTile:
     ld a, [$C88A]
     cp 1
@@ -740,19 +496,7 @@ ArrowTile:
     ld a, [ARSTATE]
     cp 1
     ret nz
-    ld a, [$C81D]
-    or a
-    ld a, [$C8A6]
-    jr z, .fd
-    and 15
-    cp 11
-    ret c
-    jr .go
-.fd and 7
-    cp 5
-    ret c
-.go
-    ld a, [ARMODE]
+    ld a, [ARMODE]       ; 担当SN：前は 担当M・FL が「N/M」のタイルを書かないフレームだけ書いていたが、「N/M」はタイルを書かなくなったので毎フレーム
     bit 0, a
     jr z, .tr
     ld a, [ARWANT]       ; かいだん
@@ -772,7 +516,7 @@ ArrowTile:
     ld hl, $8000 + ART_C * 16
     jr .bank1
 .dmg
-    ld hl, $8000 + ART_G * 16
+    ld hl, $9000 + ART_G * 16   ; 担当SN：白黒は BG タイル（9000 からの番号）
     jr .copy
 .tr
     ld a, [ARMODE]       ; 担当MA：たから
@@ -788,7 +532,7 @@ ArrowTile:
     ld a, b
     ld [TRHAVE], a
     cp 9
-    ret nc               ; 宝箱がない（$80）：書かない（ArrowShow が出さない）
+    ret nc               ; 宝箱がない（$80）：書かない（ArrowRows が出さない）
     call .pic
     ld b, $FF            ; 白黒を逆に（黒地に白い矢印）
     ld a, [$C81D]
@@ -805,7 +549,7 @@ ArrowTile:
     ldh [$FF4F], a
     ret
 .tdmg
-    ld hl, $8000 + TRT_G * 16
+    ld hl, $9000 + TRT_G * 16
 .copy                    ; DE の絵（16バイト）を HL へ。奇数のバイト（上の位）は B と xor
     ld c, 16
 .g  ldh a, [$FF41]
@@ -1118,18 +862,7 @@ ArPics:                ; 0 階段の上（◎）、1〜8 は ももんじゃの�
     db $ff,$00,$ff,$06,$ff,$0e,$ff,$5c,$ff,$78,$ff,$70,$ff,$7c,$ff,$00   ; ↙（B2）
     db $ff,$00,$ff,$60,$ff,$70,$ff,$3a,$ff,$1e,$ff,$0e,$ff,$3e,$ff,$00   ; ↘（B3）
 
-Glyphs:                  ; 数字 0-9（元のゲームの数字の絵と同じ）・／
-    db $ff,$00,$ff,$3c,$ff,$42,$ff,$42,$ff,$42,$ff,$42,$ff,$42,$ff,$3c
-    db $ff,$00,$ff,$10,$ff,$30,$ff,$10,$ff,$10,$ff,$10,$ff,$10,$ff,$38
-    db $ff,$00,$ff,$3c,$ff,$42,$ff,$44,$ff,$08,$ff,$10,$ff,$20,$ff,$7e
-    db $ff,$00,$ff,$7e,$ff,$02,$ff,$04,$ff,$3c,$ff,$02,$ff,$42,$ff,$3c
-    db $ff,$00,$ff,$04,$ff,$0c,$ff,$14,$ff,$24,$ff,$44,$ff,$7e,$ff,$04
-    db $ff,$00,$ff,$7e,$ff,$40,$ff,$40,$ff,$7c,$ff,$02,$ff,$42,$ff,$3c
-    db $ff,$00,$ff,$3c,$ff,$40,$ff,$40,$ff,$7c,$ff,$42,$ff,$42,$ff,$3c
-    db $ff,$00,$ff,$7e,$ff,$42,$ff,$42,$ff,$04,$ff,$08,$ff,$08,$ff,$08
-    db $ff,$00,$ff,$3c,$ff,$42,$ff,$42,$ff,$3c,$ff,$42,$ff,$42,$ff,$3c
-    db $ff,$00,$ff,$3c,$ff,$42,$ff,$42,$ff,$3e,$ff,$02,$ff,$04,$ff,$38
-    db $ff,$00,$ff,$02,$ff,$04,$ff,$04,$ff,$08,$ff,$10,$ff,$10,$ff,$20   ; ／（担当GT。前の か・い は使わなくなった）
+; 担当SN：「N/M」の字の絵（Glyphs）は使わなくなった（元のゲームのフォントのタイル F0-F9・E5 をウィンドウに置く）
 
 ; ======================================================================
 ; 26 途中の階から入り直す ／ 55 扉の目安のレベル（担当M・引き継ぎ）
