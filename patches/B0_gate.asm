@@ -957,11 +957,21 @@ GateTick:
     xor a
     ld [$C905], a
     ret
-.list                    ; ---- 31：SELECT（元の「FIELD n/m」の画面）を閉じたあと、この階で出会うモンスターの一覧
-    ld a, [$C846]
-    bit 2, a
+.list                    ; ---- 31：SELECT の地図（元の「FIELD n/m」の画面）で A を押して閉じたら、この階で出会うモンスターの一覧
+    ; 担当SL：前は「SELECT を押した」フレームならいつでも しるしを付けていたので、メニュー（つよさ・どうぐ など）や
+    ; 会話の窓の中で押した SELECT も残り、窓を閉じたあとに一覧が勝手に出ていた。地図を閉じても いつも出ていた。
+    ; いまは 地図（C8EB bit3、19:00）が キーを待つ状態 2 から A で閉じ始めた そのフレーム（C905=3）だけ しるしを付ける
+    ; （地図は 19:4213 で START 以外のキーで閉じる。B・SELECT・十字キーで閉じたときは 元のとおり何も出さない）
+    ld a, [$C8EB]
+    bit 3, a
     jr z, .l2
-    ld a, $A5            ; 状態2 の間は GTGT を「SELECT を押した」しるしに使う
+    ld a, [$C905]
+    cp 3
+    jr nz, .l2
+    ld a, [$C846]
+    bit 0, a
+    jr z, .l2
+    ld a, $A5            ; 状態2 の間は GTGT を「地図で A を押した」しるしに使う
     ld [GTGT], a
 .l2
     ld a, [GTGT]
@@ -997,7 +1007,20 @@ GateTick:
 .ask
     ld a, [$C939]
     or a
-    ret nz               ; 1かいに着いたときだけ
+    jr z, .ask1          ; 1かいに着いたときだけ
+    ; 担当SL：2かい以上で状態0（「ちゅうだん」から続けた直後など。WRAM は電源を入れると消える）のときは
+    ; 聞かずに「すんだ」にする（前は 0 のままで、その扉では 地図の 31 の一覧が出せなかった）
+    ld a, [$C850]
+    or a
+    ret nz
+    ld a, [$C8EB]
+    bit 5, a
+    ret nz
+    xor a
+    ld [GTGT], a
+    ld a, 2
+    jp SetState
+.ask1
     ld a, [$C8EB]
     and $FB
     ret nz
