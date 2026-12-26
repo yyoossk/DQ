@@ -1,5 +1,5 @@
 # 担当NK：せってい「かならず なかま」。中身は D8_join.asm（バンク54 の空き 7C00- に入れる）
-# 54:55BB（call $16A3 → call NkPre）、54:55CF-55D4（ld a,(hl) / ld (DB4D),a / cp 7 → call NkRate / nop×3）
+# 54:55BB（call $16A3 → call NkPre）、54:55E7（call $2A4D → call NkDex：担当NK2 にどめも なりやすく）、54:55CF-55D4（ld a,(hl) / ld (DB4D),a / cp 7 → call NkRate / nop×3）
 import os, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 RGB = __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)),'..','sameboy-harness','deps','rgbds')
@@ -31,3 +31,6 @@ def apply(rom):
     p, r = sym['NkPre'], sym['NkRate']
     put(rom, BANK, 0x55BB, [0xCD, p & 0xFF, p >> 8], expect=[0xCD, 0xA3, 0x16])
     put(rom, BANK, 0x55CF, [0xCD, r & 0xFF, r >> 8, 0, 0, 0], expect=[0x7E, 0xEA, 0x4D, 0xDB, 0xFE, 0x07])
+    # 担当NK2：にどめも なりやすく（54:55E7 call $2A4D → call NkDex）
+    d = sym['NkDex']
+    put(rom, BANK, 0x55E7, [0xCD, d & 0xFF, d >> 8], expect=[0xCD, 0x4D, 0x2A])

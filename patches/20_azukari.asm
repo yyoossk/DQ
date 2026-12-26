@@ -40,7 +40,7 @@ ENDM
 DEF S_ANIM EQU $BFF0   ; bit0 せんとうアニメ（担当H）
 DEF S_FLG  EQU $BFF2   ; bit0 回復 bit1 牧場経験値 bit2 マスター bit3-4 経験値倍率 bit5-6 出会う頻度（担当N）
 DEF S_GOLD EQU $BFF4   ; bit0-1 お金の倍率（0=1倍 1=2倍 2=3倍）
-DEF S_BANK EQU $BFF5   ; bit0 お金を自動で預ける、bit1 ぜんめつしたときの おかね（1=へらない）・bit2-3 てきの つよさ（0 ふつう 1 つよい 2 とてもつよい）・bit4 たからの ほうこう（担当MA）
+DEF S_BANK EQU $BFF5   ; bit0 お金を自動で預ける、bit1 ぜんめつしたときの おかね（1=へらない）・bit2-3 てきの つよさ（0 ふつう 1 つよい 2 とてもつよい）・bit4 たからの ほうこう（担当MA）・bit5 にどめも なりやすく（担当NK2）
 DEF S_MAST EQU $BFF3   ; 担当MS：たこくマスター の値（BFF2 bit2=でやすい以上、BFF3 bit0=かならず。せっていの画面ではこの番地を 0〜2 の値として読み書きする）
 DEF S_EXPM EQU $BFF1   ; 担当XP：けいけんち の値の目印（BFF1 は読み書きしない。SramRead/SramWriteSet が BFF2 bit3-4 + bit7 を 0〜4 の値として読み書きする。担当XH：5＝はんぶん も同じ形で 0〜5）
 DEF S_ARW  EQU $BF01   ; 担当MA：かいだん・たからの ほうこう の値の目印（BF01 は読み書きしない。SramRead/SramWriteSet が BFF6 bit3（かいだん）+ BFF5 bit4×2（たから）を 0〜3 として読み書きする）
@@ -1132,7 +1132,7 @@ ENDM
 DEF ITEMSIZE EQU 11   ; 担当XP：値を5つまで → 担当XH：6つまで（けいけんち の はんぶん）
 
 Items:
-    ; 1ページ（担当ST2：1ページ7項目。最後のページ以外に空きを作らない。担当MA：16項目・3ページ（7・7・2））
+    ; 1ページ（担当ST2：1ページ7項目。最後のページ以外に空きを作らない。担当MA：16項目・3ページ（7・7・2）。担当NK2：17項目（7・7・3））
     ITEM STR_L0,  S_ANIM, 0, 2, STR_FUTSUU, STR_MIJIKAI, 0
     ITEM STR_L1,  S_FLG,  0, 2, STR_SHINAI, STR_SURU, 0
     ITEM STR_L2,  S_FLG,  1, 2, STR_SHINAI, STR_SURU, 0
@@ -1145,13 +1145,14 @@ Items:
     ITEM STR_ZENMETSU, S_BANK, 1, 2, STR_HANBUN, STR_HERANAI, 0   ; 担当MA：ぜんめつしたときの おかね（BFF5 bit1）
     ITEM STR_L7,  S_BANK, 0, 2, STR_SHINAI, STR_SURU, 0
     ITEM STR_L10, S_WALK, 2, 2, STR_SHINAI, STR_SURU, 0   ; 担当NK：かならず なかま
+    ITEM STR_NIDOME, S_BANK, 5, 2, STR_SHINAI, STR_SURU, 0   ; 担当NK2：にどめも なりやすく（BFF5 bit5。D8_join.asm NkDex・90_battleui.asm HeartLevel）
     ITEM STR_L13, S_WALK, 5, 2, STR_SHINAI, STR_SURU, 0   ; 担当HA：はいごうで だれとでも
     ITEM STR_L8,  S_WALK, 0, 2, STR_SHINAI, STR_SURU, 0
+    ; 3ページ（担当NK2：17項目・7・7・3）
     ITEM STR_L9,  S_WALK, 1, 2, STR_SHINAI, STR_SURU, 0   ; 担当P：クリアごの つよいとびら
-    ; 3ページ
     ITEM STR_L12, S_WALK, 4, 2, STR_SHINAI, STR_SURU, 0   ; 担当GT：とびらの めやす（55）
     ITEM STR_L11, S_ARW,  0, 4, STR_SHINAI, STR_KAIDAN, STR_TAKARA, STR_DOCHIRA   ; 担当AR→担当MA：かいだん・たからの ほうこう（S_ARW＝BFF6 bit3 + BFF5 bit4×2）
-DEF NITEMS EQU 16
+DEF NITEMS EQU 17
 DEF WIDEITEM EQU 6     ; 担当MA：値を6マスで描く項目（てきの つよさ。とてもつよい が6字）。値のタイルは B0-B5（WIDETILE）
 DEF WIDETILE EQU $B0
 ; ページごとの最初の項目（と、終わり）。1ページの項目は7つまで（窓の行・値のタイル ValBase・カーソル CurSet が7つ分。
@@ -2060,6 +2061,7 @@ StrList:
     dw STakara            ; 52
     dw SDochira           ; 53
     dw SPage3             ; 54
+    dw SLNidome           ; 55 担当NK2
 DEF STR_AZ EQU 0
 DEF STR_SET EQU 1
 DEF STR_CHU EQU 2
@@ -2114,6 +2116,7 @@ DEF STR_KAIDAN EQU 51   ; かいだん
 DEF STR_TAKARA EQU 52   ; たから
 DEF STR_DOCHIRA EQU 53  ; どちらも
 DEF STR_PAGE3 EQU 54    ; 3/3
+DEF STR_NIDOME EQU 55   ; にどめも なりやすく（担当NK2）
 DEF FarmBuf EQU $DEC4   ; 「あと NNひき」を作る所（8バイト）
 
 SAz:  db $24, $30, $8D, $29, $4F, $F0                 ; あずかり
@@ -2161,6 +2164,7 @@ SHeranai:  db $41, $4E, $39, $25, $F0                ; へらない
 SKaidan:   db $29, $25, $33, $8D, $55, $F0                ; かいだん
 STakara:   db $33, $29, $4E, $90, $F0                ; たから＋空白
 SDochira:  db $38, $8D, $34, $4E, $47, $F0                ; どちらも
+SLNidome:  db $3A, $38, $8D, $46, $47, $90, $39, $4F, $48, $30, $2B, $F0   ; にどめも なりやすく（担当NK2）
 SL8:  db $38, $3F, $8D, $4E, $37, $8D, $90, $24, $50, $2B, $38, $90, $29, $25, $40, $2B, $F0 ; とびらで あるくと かいふく
 SIdou:     db $25, $38, $8D, $26, $90, $90, $F0      ; いどう（担当O）
 SL9:  db $62, $86, $56, $2D, $8D, $3D, $90, $35, $4C, $25, $38, $3F, $8D, $4E, $F0 ; クリアごの つよいとびら（担当P）

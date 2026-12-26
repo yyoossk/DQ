@@ -500,6 +500,25 @@ HeartLevel:
     ld hl, wRank
     add hl, de
     ld a, [hl]
+    ld b, a
+    ; 担当NK2：せってい「かならず なかま」（SRAM BFF6 bit2）が する なら、D8_join NkRate と同じ決まり
+    ; （通信対戦でない・種類 D7〜DC でない）で必ず仲間になるので満タン（ランク7 のぬし・ボスも）
+    ld a, [wLink]
+    and a
+    jr nz, .nkno
+    ld hl, $BFF6
+    call $24BD
+    bit 2, a
+    jr z, .nkno
+    ld hl, wSpec+4
+    add hl, de
+    ld a, [hl]
+    cp $D7
+    jp c, .full
+    cp $DD
+    jp nc, .full
+.nkno
+    ld a, b
     cp 7
     jp nc, .none
     and a
@@ -514,6 +533,21 @@ HeartLevel:
     ld a, [hl]
     ld hl, wDex
     call $2A4D
+    jr z, .dexset
+    ; 担当NK2：せってい「にどめも なりやすく」（SRAM BFF5 bit5）が する なら 載っていない扱い（54:55E7 NkDex と同じ。通信対戦は元のまま）
+    ld b, a
+    ld a, [$C86C]
+    and a
+    jr nz, .dexb
+    ld hl, $BFF5
+    call $24BD
+    bit 5, a
+    jr z, .dexb
+    xor a
+    jr .dexset
+.dexb
+    ld a, b
+.dexset
     ld [tKnown], a
     ld a, [wAff]
     ld l, a

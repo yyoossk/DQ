@@ -75,7 +75,7 @@ WalkStep:
 ;   そこで「N/M」と矢印（かいだん・たから）は ウィンドウ（窓のレイヤー）に出す。スプライトは1つも使わない。
 ;   ・ウィンドウの地図 9C00 の 行0 列0〜k-1 に字（k＝3〜5）、行1・行2 の列0 に矢印。
 ;     字は元のゲームの下の帯（LV: 9 など）と同じフォントのタイル（バンク0 の F0-F9 数字・E5 ／。扉の中ではいつも読み込まれている）、
-;     色も帯と同じ BG パレット7（カラー）。矢印はカラー＝バンク1 の EC・EB、白黒GB・SGB＝バンク0 の BG タイル 7F・7D（9400-97FF は
+;     カラーの属性は元のゲームが 9C00 に置いた値（パレット0 か 7。どちらも 1＝白・3＝黒）のまま、バンク0 にだけする。矢印は カラー・白黒GB・SGB とも バンク0 の BG タイル 7F・7D（9400-97FF は
 ;     扉の中では使われていない所）
 ;   ・VBlank（BoxApply）で WY=0・WX＝右につめた位置、LYC=6 にする。STAT 割り込み（C892=1 の 00:32C9 の前の 00:00BE → 6C:04 StatBox）
 ;     で 7 行目の HBlank に WX を矢印の列（x=152）へ（矢印がなければ画面の外）、矢印の最後の行で画面の外へ、LYC を元の 127 に戻す。
@@ -87,8 +87,6 @@ DEF BOXR   EQU $DE9B     ; 矢印の行の数（0〜2）
 DEF BOXSTG EQU $DE9F     ; STAT 割り込みの段（0＝字の行の終わりを待つ 1＝矢印の行の終わりを待つ）
 DEF BOXON  EQU $DEEB     ; 1＝LYC を書きかえている（出さなくなったら 127 に戻す）
 DEF FLSTEADY EQU $DE9E   ; 「N/M」を出してよい状態が続いたフレームの数（0〜4、5＝出している。その場かぎり）
-DEF BOXPAL EQU $07       ; カラー：ウィンドウの字の属性（BG パレット7＝下の帯と同じ、バンク0）
-DEF BOXPAL1 EQU $0F      ; カラー：矢印の属性（BG パレット7、バンク1）
 DEF FONT0  EQU $F0       ; 数字 0 のタイル（バンク0、8F00）
 DEF FONTSL EQU $E5       ; ／ のタイル（バンク0、8E50）
 
@@ -106,6 +104,12 @@ BoxApply:                ; 担当SN：ウィンドウの「N/M」と矢印
     ld a, [BOXK]
     or a
     jr z, .off
+    ldh a, [$FF44]       ; 担当SN：VBlank の処理が遅れて 次の画面を描き始めていたら（LY が 144〜152 でない）この画面は出さない
+    cp 144               ;   （LYC=6 を書いても もう過ぎていて STAT が来ず、ウィンドウが右の列の下まで出たままになった。
+    jr c, .off           ;   扉12 の動く床の階などで、前のフレームの処理が長いとき）
+    cp 153
+    jr nc, .off
+    ld a, [BOXK]
     ld b, a
     ld a, 7 + 160
 .x  sub 8
@@ -162,6 +166,7 @@ StatBox:
 .end
     ld a, $FF
     ldh [$FF4B], a       ; ウィンドウを画面の外へ
+    ldh [$FF4A], a       ; WY も（次の VBlank の処理が遅れたとき、00:1602 が WX=7 を書いたところから ウィンドウが出ないように）
     ld a, $7F
     ldh [$FF45], a       ; 元の LYC（127 行目でスプライトを消す）
     ld a, 2
@@ -237,7 +242,7 @@ SpriteHook:
     ld [BOXR], a
     ret
 
-; 担当SN：9C00（ウィンドウの地図）の 行0 に「N/M」、行1・2 の列0 に矢印のタイルを書く（カラーは属性も）。
+; 担当SN：9C00（ウィンドウの地図）の 行0 に「N/M」、行1・2 の列0 に矢印のタイルを書く（カラーは属性のバンクの印も消す）。
 ; フィールドの処理の中なので、1バイトずつ STAT を見て書く
 BoxCells:
     call FloorNM
@@ -261,44 +266,41 @@ BoxCells:
     add FONT0
     call .put
     ld a, [ARMODE]       ; 行1：かいだん（たから だけのときは たから）、行2：たから
-    ld b, ART_C
-    ld c, ART_G
+    ld b, ART_G
     bit 0, a
     jr nz, .a1
-    ld b, TRT_C
-    ld c, TRT_G
+    ld b, TRT_G
 .a1 ld hl, $9C20
-    call .arw
-    ld b, TRT_C
-    ld c, TRT_G
-    ld hl, $9C40
-.arw                     ; HL に 矢印（B＝カラーのタイル、C＝白黒のタイル）
-    ld a, [$C81D]
-    or a
-    ld a, c
-    jr z, .v
     ld a, b
-    call .v
-    dec hl
-    ld a, BOXPAL1
-    jr .attr
-.put                     ; HL に 字 A（カラーは 属性 BOXPAL も）、HL を1つ進める
+    call .put
+    ld hl, $9C40
+    ld a, TRT_G
+.put                     ; HL に タイル A、HL を1つ進める。カラーの属性は元のゲームの値（0 か 7）のままにし、バンク1 の印（bit3）だけ消す
+                         ; （v1.10.2 は矢印の所に バンク1 の属性 $0F を書いていて、SELECT の地図・画面の切り替えで下の帯の左下が化けた）。
+    di                   ; 担当SN：1マスずつ di の間に「STAT を見る→書く」をする（その間に割り込みが入って画面を描く最中に戻ると、
+    ld b, a              ;   書いたつもりのタイルが書かれず、前の字・下の帯の字が残るため）。属性を書く間は VBK=1
+    ld a, [$C81D]
+    or a
+    jr z, .pg
+    xor a
+    ldh [$FF4F], a       ; VBK=0（念のため）
+.pg ld a, b
     call .v
     ld a, [$C81D]
     or a
-    ret z
+    jr z, .pe
     dec hl
-    ld a, BOXPAL
-.attr                    ; 属性はバンク1（割り込みの中の元の処理が VBK=0 のつもりで書かないよう di の間だけ）
-    push af
-    di
     ld a, 1
     ldh [$FF4F], a
-    pop af
+.ar ldh a, [$FF41]
+    and 2
+    jr nz, .ar           ; モード2・3 の間は待つ
+    ld a, [hl]
+    and $F7              ; バンク1 → バンク0（パレットなどはそのまま）
     call .v
     xor a
     ldh [$FF4F], a
-    ei
+.pe ei
     ret
 .v  push af
 .vw ldh a, [$FF41]
@@ -383,13 +385,12 @@ FloorNM:
 ; （せってい「かいだんの ほうこう」＝ SRAM BFF6 bit3、1=する。はじめは しない）。
 ; 向きは元のゲームの ももんじゃのしっぽ（03:6CCF）と同じ計算（0＝階段の上 1← 2→ 3↑ 4↖ 5↗ 6↓ 7↙ 8↘）。
 ; 担当SN：矢印も「N/M」と同じウィンドウ（9C00 の 行1 の列0、x=152〜159・y=8〜15）に出す（前はスプライト 35 番で、1行10個の決まりで消えることがあった）。
-; タイル：カラー＝VRAM バンク1 の EC（8EC0）、白黒GB・SGB＝バンク0 の BG タイル 7F（97F0。9400-97FF は扉の中のフィールドでは
+; タイル：カラー・白黒GB・SGB とも バンク0 の BG タイル 7F（97F0。9400-97FF は扉の中のフィールドでは
 ;   地図にも窓にも使われていない所）。窓・戦闘のあとは ARHAVE=FF にして書き直す。
 DEF ARWANT  EQU $DE8B    ; 出したい矢印（0〜8、FF＝まだ。担当MA：ArrowPrep がマスの中心で計算する）
 DEF ARHAVE  EQU $DE8C    ; タイルに書いてある矢印（FF＝まだ）
 DEF ARSTATE EQU $DE8D    ; 1＝出す（せってい オン・扉の中で動ける場面）。その場かぎり
-DEF ART_C   EQU $EC      ; カラーのタイル（バンク1）
-DEF ART_G   EQU $7F      ; 白黒GB・SGB のタイル（バンク0 の BG タイル 7F＝97F0）
+DEF ART_G   EQU $7F      ; タイル（カラー・白黒GB・SGB とも バンク0 の BG タイル 7F＝97F0）
 ; 担当MA：せってい「かいだん・たからの ほうこう」（しない／かいだん／たから／どちらも。BFF6 bit3＝かいだん、BFF5 bit4＝たから）。
 ;   たから＝その階に残っている宝箱（D793 の表、[0] bit7＝開けた）のうち いちばん近いものの方向（たからのちず 6B:4040 と同じ決め方）。
 ;   絵は階段と同じ矢印の 白黒を逆にしたもの（黒地に白い矢印）。宝箱が残っていなければ出さない。
@@ -399,8 +400,7 @@ DEF TRHAVE  EQU $DECE    ; たからの矢印のタイルに書いてある向�
 DEF TRWANT  EQU $DE99    ; 出したい たからの向き（0〜8、$80 なし、FF まだ）。ArrowPrep（毎フレームのフィールドの処理）がマスの中心で計算し、
                          ; VBlank の ArrowTile はタイルを書くだけ（VBlank の中で計算すると時間が足りず、右上の「N/M」の上の行が欠けた）。
                          ; まんたん の FL と同じ所（まんたんはメニューの中だけで、ここは扉の中のフィールドだけ）
-DEF TRT_C   EQU $EB      ; カラーのタイル（バンク1。担当GT が使わなくなった所）
-DEF TRT_G   EQU $7D      ; 白黒GB・SGB のタイル（バンク0 の BG タイル 7D＝97D0）
+DEF TRT_G   EQU $7D      ; タイル（同じく バンク0 の BG タイル 7D＝97D0）
 
 ; SpriteHook から（扉の中のフィールドで動ける場面のとき毎フレーム）：出すかどうか（ARSTATE）を決める
 ArrowPrep:
@@ -510,14 +510,8 @@ ArrowTile:
     ld [ARHAVE], a
     call .pic
     ld b, 0
-    ld a, [$C81D]
-    or a
-    jr z, .dmg
-    ld hl, $8000 + ART_C * 16
-    jr .bank1
-.dmg
-    ld hl, $9000 + ART_G * 16   ; 担当SN：白黒は BG タイル（9000 からの番号）
-    jr .copy
+    ld hl, $9000 + ART_G * 16   ; 担当SN：カラーも白黒も バンク0 の BG タイル（9000 からの番号）
+    jr .bank0
 .tr
     ld a, [ARMODE]       ; 担当MA：たから
     bit 1, a
@@ -535,21 +529,19 @@ ArrowTile:
     ret nc               ; 宝箱がない（$80）：書かない（ArrowRows が出さない）
     call .pic
     ld b, $FF            ; 白黒を逆に（黒地に白い矢印）
+    ld hl, $9000 + TRT_G * 16
+.bank0                   ; カラーでは VBK を 0 にして書き、元に戻す
     ld a, [$C81D]
     or a
-    jr z, .tdmg
-    ld hl, $8000 + TRT_C * 16
-.bank1
+    jr z, .copy
     ldh a, [$FF4F]
     push af
-    ld a, 1
+    xor a
     ldh [$FF4F], a
     call .copy
     pop af
     ldh [$FF4F], a
     ret
-.tdmg
-    ld hl, $9000 + TRT_G * 16
 .copy                    ; DE の絵（16バイト）を HL へ。奇数のバイト（上の位）は B と xor
     ld c, 16
 .g  ldh a, [$FF41]
