@@ -6,6 +6,9 @@ SECTION "gate", ROMX[$4000], BANK[$6C]
     dw SpriteHook        ; 02
     dw DexWhere          ; 03 担当M：20 図鑑に出る扉（E=種類 → MSGBUF に文。85_dex62.py の START から）
     dw StatBox           ; 04 担当SN：STAT 割り込み（00:00BE から）。ウィンドウの「N/M」・矢印を 8〜24 行目で切る
+    dw LagHook           ; 05 担当FL：処理落ちのフレームの VBlank（00:041C から）。元の 00:1613 と BoxApply
+    dw SwDone            ; 06 担当FL：画面の切り替えの始め（06:66E5 が下の帯を書いたあと、06:7FF0 から）
+    dw SwPre             ; 07 担当FL：画面の切り替えの始め（06:66E5 が下の帯を書く前。DE＝書く所）
 
 ; 01:5A51 から呼ばれる（扉の中で1歩ごと）。元の「C92E を1つ増やす」も行う
 WalkStep:
@@ -86,45 +89,100 @@ DEF BOXK   EQU $DE9A     ; 出している字の数（0＝出さない）。Spri
 DEF BOXR   EQU $DE9B     ; 矢印の行の数（0〜2）
 DEF BOXSTG EQU $DE9F     ; STAT 割り込みの段（0＝字の行の終わりを待つ 1＝矢印の行の終わりを待つ）
 DEF BOXON  EQU $DEEB     ; 1＝LYC を書きかえている（出さなくなったら 127 に戻す）
+DEF SWOK   EQU $DEEC     ; 担当FL：画面の切り替え（06:66E5、FFB6=$80）の間も出す用意。bit0＝帯を 行1+R・2+R に書かせた bit1＝書き終えた
+                         ;   bit4-5＝そのときの矢印の行の数 R（切り替えの間は BOXR をこれに止める）。0＝用意なし（切り替えの間は前と同じく出さない）
 DEF FLSTEADY EQU $DE9E   ; 「N/M」を出してよい状態が続いたフレームの数（0〜4、5＝出している。その場かぎり）
 DEF FONT0  EQU $F0       ; 数字 0 のタイル（バンク0、8F00）
 DEF FONTSL EQU $E5       ; ／ のタイル（バンク0、8E50）
 
 ; VBlank の中（00:0098 から。00:1602 が WY・WX を書いたあと）
+; 担当FL：00:0370 と 00:0373 を入れかえて、パレットを送る 00:161F より前に呼ぶ（カラーで パレットが変わるフレーム（動く床の階など）は
+;   161F が 20 行目ごろまでかかり、そのあとの BoxApply では「遅れた」として出さず、8フレームに1回 消えていた）
 VBlankHook:
     call BusyHide        ; 階の切り替え（暗転・明転・落ちる動き）が始まったら、その VBlank で丸ごと消す
-    call ArrowTile       ; 担当AR：階段の方向の矢印のタイルを、向きが変わったときだけ書き直す
+    call BoxApply
+    jp ArrowTile         ; 担当AR：階段の方向の矢印のタイルを、向きが変わったときだけ書き直す
+
+; 担当FL：処理落ちのフレーム（前のフレームの処理が VBlank までに終わらず、元のゲームは 00:041C で LCDC と音だけ行う）。
+;   前は ここで BoxApply が動かず、StatBox の最後の WX=WY=$FF のままで「N/M」と矢印が消えていた（歩き出す・階段を下りる・
+;   Bダッシュなど、マップを読む重いフレームで 1〜3 コマずつ＝激しい点滅）。00:041C の call $1613 → ld hl,$6C05 / rst $10
+;   ここでは元の 00:1613 と、BusyHide と同じ決まりを読むだけ（フィールドの処理の途中なので 書きかえない）で BoxApply。
+;   そのあと元と同じく音（00:3842、C8B9≠0＝ふつうのフレームが音の途中なら しない）。元はこの音を di のまま行っていて 18 行目ごろまで
+;   かかり、7 行目で窓を切る STAT 割り込みが来ず 窓が下まで出たので、ふつうのフレーム（00:0396-039E）と同じく C8B9 を立てて ei で行う
+;   （音の途中に また処理落ちの VBlank が来ても、C8B9 を見て音はしない）
+LagHook:
+.w  ldh a, [$FF41]       ; 元の 00:1613：モード2・3 の間は待って LCDC = C8A1
+    bit 1, a
+    jr nz, .w
+    ld a, [$C8A1]
+    ldh [$FF40], a
+    call .box
+    ld a, [$C8B9]
+    or a
+    ret nz
+    ld hl, $C8B9
+    inc [hl]
+    ei
+    call $3842
+    di
+    xor a
+    ld [$C8B9], a
+    ret
+.box
+    ld a, [$C850]        ; 暗転・明転の途中
+    or a
+    jr nz, BoxApply.off
+    ld a, [$C8EB]        ; 動けない場面
+    and $FB
+    jr nz, BoxApply.off
 BoxApply:                ; 担当SN：ウィンドウの「N/M」と矢印
     ld a, [$C892]
     cp 1                 ; ふだんのフィールド（127 行目でスプライトを消す）でなければ触らない
     ret nz
+    ld c, 1              ; BOXON＝1 ふだん
     ldh a, [$FFB6]
     inc a                ; 元のゲームがウィンドウを使っている（画面の切り替え中など）
-    jr nz, .off
+    jr z, .go
+    cp $81               ; 担当FL：画面の切り替え（FFB6=$80、下の帯をウィンドウの 128 行目から）で、SwPre が帯を 行1+R に書かせたなら
+    jr nz, .off          ;   BOXON＝2：上の「N/M」・矢印を出し、127 行目で WX を戻して 下の帯（行1+R・2+R に書かせたもの）も出す
+    ld a, [SWOK]
+    and 1
+    jr z, .off
+    inc c
+.go
     ld a, [BOXK]
     or a
     jr z, .off
-    ldh a, [$FF44]       ; 担当SN：VBlank の処理が遅れて 次の画面を描き始めていたら（LY が 144〜152 でない）この画面は出さない
-    cp 144               ;   （LYC=6 を書いても もう過ぎていて STAT が来ず、ウィンドウが右の列の下まで出たままになった。
-    jr c, .off           ;   扉12 の動く床の階などで、前のフレームの処理が長いとき）
-    cp 153
-    jr nc, .off
-    ld a, [BOXK]
     ld b, a
     ld a, 7 + 160
 .x  sub 8
     dec b
     jr nz, .x
-    ldh [$FF4B], a       ; WX：右につめる
+    ld b, a              ; B = WX：右につめる
+    ldh a, [$FF41]       ; 担当SN：VBlank の処理が遅れて 次の画面を描き始めていたら この画面は出さない
+    and 3                ;   （LYC=6 を書いても もう過ぎていて STAT が来ず、ウィンドウが右の列の下まで出たままになった）
+    dec a                ; 担当FL：前は LY が 144〜152 かで見ていたが、画面の切り替えで BG を送る間は 00:1602 が 152 行目、
+    jr nz, .off          ;   ここが 153 行目（LY は 0 と読める）になり 毎フレーム出せなかった → STAT のモードが 1（VBlank）かで見る
+    ld a, b
+    ldh [$FF4B], a
     xor a
     ldh [$FF4A], a       ; WY = 0
     ld [BOXSTG], a
-    ld a, 6
-    ldh [$FF45], a       ; LYC = 6（7 行目の HBlank を待つ）
-    ld a, 1
+    ld a, 5
+    ldh [$FF45], a       ; LYC = 5（7 行目の HBlank を待つ。担当FL：前は 6。ほかの処理の di で割り込みが 1 行ほど遅れても間に合うよう 2 行前から）
+    ld a, c
     ld [BOXON], a
     ret
 .off
+    ldh a, [$FFB6]       ; 担当FL：画面の切り替えで 帯を 行1+R に書かせたのに出せないフレーム：行0 は「N/M」の字なので
+    cp $80               ;   元のゲームの WY=128（行0 から）のままだと 帯の左に字が出る → このフレームは帯のウィンドウも出さない
+    jr nz, .off2
+    ld a, [SWOK]
+    or a
+    jr z, .off2
+    ld a, $FF
+    ldh [$FF4A], a
+.off2
     ld a, [BOXON]
     or a
     ret z
@@ -132,13 +190,23 @@ BoxApply:                ; 担当SN：ウィンドウの「N/M」と矢印
     ld [BOXON], a
     ld a, $7F
     ldh [$FF45], a       ; 元の LYC
+    ldh a, [$FFB6]       ; 担当FL：元のゲームの WY・WX に戻す（処理落ちのフレームは 00:1602 が動かないので、StatBox の $FF のままだった）
+    cp $80
+    jr nz, .wy
+    ld a, [SWOK]
+    or a
+    ret nz               ; （上と同じ：帯を 行1+R に書かせているときは戻さない）
+    ldh a, [$FFB6]
+.wy ldh [$FF4A], a
+    ldh a, [$FFB5]
+    ldh [$FF4B], a
     ret
 
 ; 担当SN：STAT 割り込み（C892=1 で LY<127 のとき、00:00BE から）。A・HL・BC は壊してよい（00:32B9 が積んでいる）
 StatBox:
     ld a, [BOXSTG]
     or a
-    jr nz, .s1
+    jr nz, .s1x
     ld b, 7              ; 字の行（0〜7 行目）の終わり
     call .wait
     ld a, [BOXR]
@@ -150,11 +218,14 @@ StatBox:
     add a
     add a
     add a
-    add 6                ; 矢印1つ＝14、2つ＝22
+    add 5                ; 矢印1つ＝13、2つ＝21（担当FL：前は 14・22。最後の行の 2 行前から待つ）
     ldh [$FF45], a
     ld a, 1
     ld [BOXSTG], a
     ret
+.s1x
+    cp 3
+    jr z, .s3
 .s1
     ld a, [BOXR]
     add a
@@ -167,8 +238,32 @@ StatBox:
     ld a, $FF
     ldh [$FF4B], a       ; ウィンドウを画面の外へ
     ldh [$FF4A], a       ; WY も（次の VBlank の処理が遅れたとき、00:1602 が WX=7 を書いたところから ウィンドウが出ないように）
+    ld a, [BOXON]
+    cp 2
+    jr z, .sw
     ld a, $7F
     ldh [$FF45], a       ; 元の LYC（127 行目でスプライトを消す）
+    ld a, 2
+    ld [BOXSTG], a
+    ret
+.sw                      ; 担当FL：画面の切り替えの間は 125 行目でもう一度来て、127 行目の HBlank で 下の帯を出し、スプライトを消す
+    ld a, 125
+    ldh [$FF45], a
+    ld a, 3
+    ld [BOXSTG], a
+    ret
+.s3                      ; 担当FL：ウィンドウの行の数え（窓を描いた行の数）は 8+8R なので、128 行目からは 9C00 の 行1+R・2+R（SwPre で書かせた帯）が出る
+    ld b, 127
+    call .wait
+    ld a, [SWOK]
+    and 2
+    jr z, .s3x           ; 帯をまだ書き終えていない：このフレームは帯を出さない（BG の帯のまま）
+    ldh a, [$FFB5]
+    ldh [$FF4B], a       ; WX（元のゲームの 7）
+.s3x
+    ldh a, [$FF40]       ; 元の 00:32C9（LYC=127 で スプライトを消す）の代わり
+    res 1, a
+    ldh [$FF40], a
     ld a, 2
     ld [BOXSTG], a
     ret
@@ -202,7 +297,26 @@ SpriteHook:
     jp nz, .hide
     ldh a, [$FFB6]       ; 担当SN：元のゲームがウィンドウを使っている間（画面の切り替え）は出さない
     inc a
+    jr z, .nosw
+    cp $81               ; 担当FL：画面の切り替え（FFB6=$80）でも、始めに SwPre が帯を 行1+R に書かせたなら出しつづける
     jp nz, .hide
+    ld a, [SWOK]
+    and 1
+    jp z, .hide
+    ld a, [FLSTEADY]
+    cp 5
+    jp nz, .hide
+    jr .sw2
+.nosw
+    ld a, [SWOK]         ; 担当FL：切り替えが終わった：帯を書かせた 行1・2 の列0 に矢印を書き直す（字もいっしょに）
+    or a
+    jr z, .sw2
+    xor a
+    ld [SWOK], a
+    ld a, [FLSTEADY]
+    cp 5
+    call z, BoxCells
+.sw2
     call ArrowPrep       ; 担当AR：階段の方向（せってい オンなら ARWANT・ARSTATE を決める）
     ld hl, FLSTEADY      ; 出してよい状態が 4 フレーム続いてから出す（階に着いた直後に窓が開くときなど、
     ld a, [hl]           ; 1 フレームだけ出てすぐ消える ちらつきを防ぐ）
@@ -230,6 +344,7 @@ SpriteHook:
 .hide                    ; 消す
     xor a
     ld [FLSTEADY], a
+    ld [SWOK], a         ; 担当FL
     ld [ARSTATE], a      ; 担当AR：矢印も消し、次に出すときはタイルを書き直す
     dec a
     ld [ARHAVE], a
@@ -312,6 +427,14 @@ BoxCells:
 
 ; 担当SN：BOXR（矢印の行の数）を決める。矢印のタイルが書けていないものは出さない
 ArrowRows:
+    ld a, [SWOK]         ; 担当FL：画面の切り替えの間は 帯を書かせた行とぶつからないよう、始めの行の数のまま
+    or a
+    jr z, .ns
+    swap a
+    and 3
+    ld [BOXR], a
+    ret
+.ns
     ld b, 0
     ld a, [ARSTATE]
     cp 1
@@ -341,6 +464,51 @@ ArrowRows:
 .set
     ld a, b
     ld [BOXR], a
+    ret
+
+;------------------------------------------------------------------------------------------------
+; 担当FL：画面の切り替え（06:66E5：FFB6=$80 にして 下の帯（C1C0・C1E0 の 20字×2行）を 06:671F で 9C00 の 行0・1 に書き、
+;   ウィンドウの 128 行目から出す。帯の下の BG がずれていく間）も「N/M」と矢印を出す。前は切り替えの間（約22フレーム＋
+;   出し直しの4フレーム）消えていた。
+;   ウィンドウは1フレームに1回しか始まらないので、上の「N/M」（行0）と矢印（行1〜R の列0）を描いたあと、窓の行の数え（描いた行の数）は
+;   8+8R になる。そこで 出しているときは 帯を 9C00 の 行0 ではなく 行1+R に書かせ（SwPre）、StatBox が 127 行目で WX を戻すと
+;   128 行目から 帯が出る（元のゲームの WY=128 と同じ所・同じ絵）。行0 の字・行1〜R の矢印は書きかえられない。
+;   06:66E9 ld hl,$9C00 / call $671F → jp 06:7FF0：rst 6C:07 SwPre（DE＝書く所）/ ld h,d / ld l,e / call $671F / rst 6C:06 SwDone / ret
+SwPre:                   ; DE＝帯を書く所。出していなければ 元の 9C00（SWOK=0＝切り替えの間は前と同じく出さない）
+    xor a
+    ld [SWOK], a
+    ld de, $9C00
+    ld a, [$C969]
+    cp 1
+    ret nz               ; 扉の外
+    ld a, [FLSTEADY]
+    cp 5
+    ret nz               ; いま出していない
+    ld a, [BOXK]
+    or a
+    ret z
+    ld a, [$C892]
+    cp 1
+    ret nz
+    ld a, [BOXR]
+    and 3
+    ld b, a
+    swap a
+    or 1
+    ld [SWOK], a
+    ld a, b
+    inc a
+    swap a
+    add a                ; (1+R)×32
+    ld e, a
+    ld d, $9C
+    ret
+SwDone:                  ; 帯を書き終えた
+    ld a, [SWOK]
+    or a
+    ret z
+    or 2
+    ld [SWOK], a
     ret
 
 ; VBlank ごと：暗転・明転の途中（C850≠0）か、動けない場面（C8EB の bit2 以外）なら、自分の「N/M」を消す。
@@ -496,6 +664,13 @@ ArrowTile:
     ld a, [ARSTATE]
     cp 1
     ret nz
+    ldh a, [$FF41]       ; 担当FL：VBlank の処理が遅れて 次の画面の始め（LY=153・0〜）になっていたら このフレームは書かない（次の VBlank で書く）。
+    and 3                ;   画面の切り替えで BG を送るフレームは ここが 153 行目になり、タイルを HBlank ごとに書くうち 6 行目を過ぎて
+    dec a                ;   （VBlank の中は di）、7 行目で窓を切る STAT 割り込みが遅れ、「N/M」の下に窓が 2〜3 行はみ出した
+    ret nz
+    ldh a, [$FF44]
+    cp 152
+    ret nc
     ld a, [ARMODE]       ; 担当SN：前は 担当M・FL が「N/M」のタイルを書かないフレームだけ書いていたが、「N/M」はタイルを書かなくなったので毎フレーム
     bit 0, a
     jr z, .tr

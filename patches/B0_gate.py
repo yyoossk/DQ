@@ -129,6 +129,31 @@ def apply(rom):
     #   00:00BE-00CB：ldh a,[$44] / cp $7F / jp nc,$32C9 / ld hl,$6C04 / rst $10 / jp $330F
     put(rom, 0x00, 0x00BE, [0xF0, 0x44, 0xFE, 0x7F, 0xD2, 0xC9, 0x32, 0x21, 0x04, BANK, 0xD7, 0xC3, 0x0F, 0x33], expect=[0xFF]*14)
     put(rom, 0x00, 0x32C3, [0xBE, 0x00], expect=[0xC9, 0x32])
+    # 担当FL：右上の「N/M」・矢印が 歩くと点滅した件（v1.11.1 の報告）。
+    #  ① 処理落ちのフレーム（00:035C で C8A2 bit0 が立っている＝前のフレームの処理の途中に VBlank が来た）は 00:041C で
+    #     LCDC と音だけ行い、BoxApply が動かず消えていた → 00:041C-042A を
+    #     ld hl,$6C05 / rst $10（6C:05 LagHook＝元の 00:1613・BoxApply・音）/ ei / jr $0412 / nop×8
+    put(rom, 0x00, 0x041C, [0x21, 0x05, BANK, 0xD7, 0xFB, 0x18, 0xEF] + [0x00]*8,
+        expect=[0xCD, 0x13, 0x16, 0xFA, 0xB9, 0xC8, 0xB7, 0x20, 0x03, 0xCD, 0x42, 0x38, 0xFB, 0x18, 0xE7])
+    #  ② VBlank の順を 00:161F（パレット）→ 00:0098（WY/WX・BoxApply）から 00:0098 → 00:161F に（カラーでパレットが変わる
+    #     フレームは 161F が 20 行目ごろまでかかり、BoxApply が遅れて出せなかった）
+    put(rom, 0x00, 0x0370, [0xCD, 0x98, 0x00, 0xCD, 0x1F, 0x16], expect=[0xCD, 0x1F, 0x16, 0xCD, 0x98, 0x00])
+    #  ③ そのパレットを送る間は di のままなので、7 行目（矢印の最後の行）で窓を切る STAT 割り込みが来ない。バンク17 の
+    #     パレットの処理が色ごとに呼ぶ「モード2・3 の間は待つ」00:1E79 を 17:7F00 PalWait に：STAT の要求（IF bit1）が
+    #     止まっていて、C892=1・BOXON・LYC<127・LY<127 なら IF bit1 を消して 6C:04 StatBox を呼んでから、元の 1E79 と同じく待つ
+    #  ④ 画面の切り替え（06:66E5：FFB6=$80、下の帯を 06:671F で 9C00 の 行0・1 に書いてウィンドウの 128 行目から出す）の間も出す。
+    #     06:66E9-66EF：ld hl,$9C00 / call $671F / ret → jp $7FF0 / nop×4、
+    #     06:7FF0-7FFD：ld hl,$6C07 / rst $10（6C:07 SwPre、DE＝帯を書く所）/ ld h,d / ld l,e / call $671F / ld hl,$6C06 / rst $10（SwDone）/ ret
+    put(rom, 0x06, 0x66E9, [0xC3, 0xF0, 0x7F, 0x00, 0x00, 0x00, 0x00], expect=[0x21, 0x00, 0x9C, 0xCD, 0x1F, 0x67, 0xC9])
+    put(rom, 0x06, 0x7FF0, [0x21, 0x07, BANK, 0xD7, 0x62, 0x6B, 0xCD, 0x1F, 0x67, 0x21, 0x06, BANK, 0xD7, 0xC9], expect=[0xFF]*14)
+    pw = palwait()
+    put(rom, 0x17, 0x7F00, pw, expect=[0xFF]*len(pw))
+    n = 0
+    for a in range(0x4000, 0x6C75 - 2):
+        o = off(0x17, a)
+        if rom[o:o+3] == bytes([0xCD, 0x79, 0x1E]):
+            rom[o+1:o+3] = bytes([0x00, 0x7F]); n += 1
+    assert n == 30, n
     # ---- 37 ぬしと再戦 ／ 20 図鑑に出る扉（担当M）
     rem = boss_rooms(rom)
     put(rom, BANK, 0x7D00, rem, expect=[0xFF]*len(rem))
@@ -143,6 +168,27 @@ def apply(rom):
     put(rom, BANK, 0x7300, dg, expect=[0xFF]*len(dg))
     assert 0x7680 + len(gn) <= 0x7800
     put(rom, BANK, 0x7680, gn, expect=[0xFF]*len(gn))
+
+def palwait():
+    """担当FL：17:7F00 PalWait（A・F だけ壊す。HL・BC・DE は元の 1E79 と同じく そのまま）"""
+    c = []; lab = {}; fix = []
+    def b(*x): c.extend(x)
+    def jr(op, l): c.append(op); fix.append((len(c), l)); c.append(0)
+    lab['top'] = 0
+    b(0xF0, 0x0F, 0xE6, 0x02); jr(0x28, 'm')          # ldh a,[IF] / and 2 / jr z,.m
+    b(0xF0, 0xFF, 0xE6, 0x02); jr(0x28, 'm')          # ldh a,[IE] / and 2 / jr z,.m
+    b(0xFA, 0x92, 0xC8, 0x3D); jr(0x20, 'm')          # ld a,[C892] / dec a / jr nz,.m
+    b(0xFA, 0xEB, 0xDE, 0xB7); jr(0x28, 'm')          # ld a,[BOXON] / or a / jr z,.m
+    b(0xF0, 0x45, 0xFE, 0x7F); jr(0x30, 'm')          # ldh a,[LYC] / cp 127 / jr nc,.m
+    b(0xF0, 0x44, 0xFE, 0x7F); jr(0x30, 'm')          # ldh a,[LY] / cp 127 / jr nc,.m
+    b(0xF0, 0x0F, 0xE6, 0xFD, 0xE0, 0x0F)              # IF bit1 を消す
+    b(0xE5, 0xC5, 0xD5, 0x21, 0x04, BANK, 0xD7, 0xD1, 0xC1, 0xE1)   # push hl,bc,de / ld hl,$6C04 / rst $10 / pop
+    lab['m'] = len(c)
+    b(0xF0, 0x41, 0xCB, 0x4F, 0xC8)                    # ldh a,[STAT] / bit 1,a / ret z
+    jr(0x18, 'top')
+    for p, l in fix:
+        d = lab[l] - (p + 1); assert -128 <= d < 128; c[p] = d & 0xFF
+    return c
 
 def fp_table(rom, boss=True):
     """26：扉ごとに「前回 行った いちばん深い階」（0始まり、ぬしの階 C93A-2 まで。担当GT2）を

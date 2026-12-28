@@ -44,7 +44,14 @@ DEF FCH   EQU $DD39
 DEF AFL   EQU $DD3A     ; 記録ごと（20）：bit0 せいべつ、bit1 親に使える、bit2 手持ち
 DEF TILE  EQU $DD4E
 DEF TMPB  EQU $DD4F
-DEF WORKEND EQU $DD50
+; 担当CP：組み合わせの数は だれとでも する のとき 380（20×19）まで → 2バイトに。ページは自分の処理（MovePg）で動かす
+DEF PCNTH EQU $DD50     ; PCNT の上
+DEF NTGT  EQU $DD51     ; NthPair：さがす番号（2バイト）
+DEF NCNT  EQU $DD53     ; NthPair：それまでに数えた数（2バイト）
+DEF MPLP  EQU $DD55     ; MovePg：最後のページ
+DEF MPLN  EQU $DD56     ; MovePg：最後のページの数
+DEF MPN   EQU $DD57     ; MovePg：1ページの数
+DEF WORKEND EQU $DD58   ; （MSG1 の場所 〜DD58 の中。予告で作り直す）
 DEF ASP   EQU $D72D     ; 記録ごと（20）：種族（MSG2 の残り。D72D-D77C）
 DEF AFA   EQU $D741     ; 系統+F0
 DEF APL   EQU $D755     ; ＋値
@@ -65,6 +72,7 @@ DEF L_Restore  EQU $41EF
 DEF L_PageMove EQU $4241
 DEF L_CurReset EQU $4323
 DEF L_CurDraw  EQU $43E2
+DEF L_Blink    EQU $4328    ; A=カーソル, DE=カーソルの表（はじめの次）：点滅して描く（0A:42FC と同じ）
 DEF L_Msg      EQU $441F
 DEF L_Buf      EQU $4058
 
@@ -147,10 +155,11 @@ St2:
     ret nz
     ld a, [SPCNT]
     ld c, a
+    ld b, 0
     ld de, SpCur
     ld hl, CSP
-    ld b, NSP
-    call MovePage
+    ld a, NSP
+    call MovePg
     jr z, .keys
     call SpPage
     call L_Flush
@@ -165,6 +174,7 @@ St2:
     ld hl, CSP
     ld b, NSP
     call CurIndex
+    ld a, l
     call NthSp
     ld [SEL], a
     call BuildPairs
@@ -209,10 +219,12 @@ St4:
     ret nz
     ld a, [PCNT]
     ld c, a
+    ld a, [PCNTH]
+    ld b, a
     ld de, PrCur
     ld hl, CPR
-    ld b, NPR
-    call MovePage
+    ld a, NPR
+    call MovePg
     jr z, .keys
     call PrPage
     call L_Flush
@@ -268,35 +280,162 @@ Back:
     ret
 
 ; ---------------------------------------------------------------
-; HL=カーソル（次がページ）, DE=カーソルの表, C=数, B=1ページの数 → 動かす。NZ ならページが変わった（描き直す）
-MovePage:
+; 担当CP：HL=カーソル（次がページ）, DE=カーソルの表（はじめはページの場所で使わない）, BC=数（1〜, 2バイト）, A=1ページの数 → 動かす。
+; NZ ならページが変わった（描き直す）。0A:4241（L_PageMove）と同じ動き（←→ ページ・上下 カーソル・A で 決めたしるし・カーソルの点滅 4328）。
+; 0A:4241 は 数が1バイト（組み合わせは 380 まで）で、毎フレーム 0A:4387 が ページ番号の1けた（F1＋ページ）を 表のはじめの場所の左に書く
+; （ページ10から「1」「└」などに化けた）ので使わない
+MovePg:
+    ld [MPN], a
     inc hl
     ld a, [hl-]
     ld [OLDP], a
+    inc de
+    inc de
+    push de
     push hl
-    call L_PageMove
+    dec bc                ; 最後の番号 ÷ 1ページの数 → 最後のページ・その数
+    ld a, [MPN]
+    ld e, a
+    call Div16
+    inc a
+    ld [MPLN], a
+    ld a, d
+    ld [MPLP], a
+    pop hl
+    ld a, [$C847]
+    bit 5, a
+    jr z, .right
+    inc hl                ; ← ：前のページ（はじめなら最後）
+    ld a, [hl]
+    or a
+    ld a, [MPLP]
+    jr z, .setp
+    ld a, [hl]
+    dec a
+    jr .setp
+.right
+    bit 4, a
+    jr z, .ud
+    inc hl                ; → ：次のページ（最後なら はじめ）
+    ld a, [MPLP]
+    cp [hl]
+    ld a, 0
+    jr z, .setp
+    jr c, .setp
+    ld a, [hl]
+    inc a
+.setp
+    ld [hl-], a
+    call PgCount          ; そのページの数より後ろなら 最後へ
+    ld b, a
+    ld a, [hl]
+    and $7F
+    cp b
+    jr c, .moved
+    ld a, b
+    dec a
+    ld [hl], a
+    jr .moved
+.ud
+    res 7, [hl]
+    call PgCount
+    ld b, a
+    ld a, [$C847]
+    bit 6, a
+    jr z, .down
+    ld a, [hl]            ; 上：はじめなら そのページの最後
+    or a
+    ld a, b
+    jr z, .up0
+    ld a, [hl]
+.up0
+    dec a
+    jr .setc
+.down
+    bit 7, a
+    jr z, .keys
+    ld a, [hl]            ; 下：最後なら はじめ
+    inc a
+    cp b
+    jr c, .setc
+    xor a
+.setc
+    ld [hl], a
+.moved
+    xor a
+    ld [$C90C], a
+.keys
+    ld a, [KEYS]
+    bit 0, a
+    jr z, .draw
+    set 7, [hl]
+.draw
+    pop de
+    push hl
+    ld a, [hl]
+    call L_Blink
     pop hl
     inc hl
     ld a, [OLDP]
     cp [hl]
     ret
 
-; HL=カーソル（次がページ）, B=1ページの数 → A=番号
+; HL=カーソル → A=そのページの数（最後のページなら MPLN）
+PgCount:
+    inc hl
+    ld a, [MPLP]
+    cp [hl]
+    dec hl
+    ld a, [MPLN]
+    ret z
+    ld a, [MPN]
+    ret
+
+; BC ÷ E → D=商（BC < 256×E）, A=あまり
+Div16:
+    ld d, 0
+.l
+    ld a, b
+    or a
+    jr nz, .sub
+    ld a, c
+    cp e
+    ret c
+.sub
+    ld a, c
+    sub e
+    ld c, a
+    jr nc, .n
+    dec b
+.n
+    inc d
+    jr .l
+
+; HL=カーソル（次がページ）, B=1ページの数 → HL=番号（ページ×数＋カーソル、2バイト）
 CurIndex:
     ld a, [hl+]
     and $7F
     ld c, a
-    ld a, [hl]
-    ld e, a
-    xor a
+    ld e, [hl]
+    ld d, 0
+    ld hl, 0
 .m
+    ld a, e
+    or a
+    jr z, .d
     dec e
-    bit 7, e
-    jr nz, .d
-    add a, b
+    ld a, b
+    add a, l
+    ld l, a
+    jr nc, .m
+    inc h
     jr .m
 .d
-    add a, c
+    ld a, c
+    add a, l
+    ld l, a
+    ret nc
+    inc h
     ret
 
 TextWin:
@@ -391,47 +530,91 @@ Put2:
     ld [hl+], a
     ret
 
-; HL=書く所（5こ）, A=いまのページ（0〜）, B=ページの数：「N/M」（下の線の上）
-PutPage:
-    inc a
-    push bc
+; 担当CP：A（0〜255）→ D=百の位, E=十の位, A=一の位
+Digits:
+    ld d, 0
+.h
+    cp 100
+    jr c, .t0
+    sub 100
+    inc d
+    jr .h
+.t0
+    ld e, 0
+.t
     cp 10
-    jr c, .a1
-    call Put2
-    jr .sl
-.a1
+    ret c
+    sub 10
+    inc e
+    jr .t
+
+; 担当CP：HL=書く所, A=いまのページ（0〜）, B=ページの数：HL-1〜HL+1 に いまのページ（右につめる）・HL+2「／」・HL+3〜 ページの数
+; （左につめる、2けたに満たなければ線 EE）。下の線の上に書く。1・2けたなら前と同じ「─N/M─」（HL〜HL+4）。
+; 前は 10 からのページは 0A:4387 が毎フレーム書く1けた（F1＋ページ）で化けていた
+PutPage:
+    dec hl
+    push bc
+    inc a
+    call Digits
     ld c, a
+    ld b, $EE             ; 右につめる
+    ld a, d
+    or a
+    jr z, .h0
+    add a, $F0
+    ld b, a
+.h0
+    ld a, b
+    ld [hl+], a
+    ld a, d
+    or e
     ld a, $EE
+    jr z, .t0
+    ld a, e
+    add a, $F0
+.t0
     ld [hl+], a
     ld a, c
     add a, $F0
     ld [hl+], a
-.sl
     ld a, $E5
     ld [hl+], a
     pop bc
     ld a, b
-    cp 10
-    jr c, .b1
-    jp Put2
-.b1
+    call Digits           ; 左につめる
+    ld c, a
+    ld a, d
+    or a
+    jr z, .m2
     add a, $F0
     ld [hl+], a
+.m2
+    ld a, d
+    or e
+    jr z, .m1
+    ld a, e
+    add a, $F0
+    ld [hl+], a
+.m1
+    ld a, c
+    add a, $F0
+    ld [hl+], a
+    ld a, d               ; 1けたなら線
+    or e
+    ret nz
     ld a, $EE
     ld [hl], a
     ret
 
-; A=数, B=1ページの数 → A=ページの数
+; BC=数（2バイト）, E=1ページの数 → A=ページの数（0 なら 0）
 Pages:
-    ld c, 0
-.l
-    or a
-    jr z, .e
-    inc c
-    sub b
-    jr nc, .l
-.e
-    ld a, c
+    ld a, b
+    or c
+    ret z
+    dec bc
+    call Div16
+    ld a, d
+    inc a
     ret
 
 ; ---------------------------------------------------------------
@@ -866,34 +1049,48 @@ RcScan:
     ld a, c
     ret
 
-; SEL の子ができる組み合わせの数 → PCNT
+; SEL の子ができる組み合わせの数 → PCNT・PCNTH（だれとでも する なら 380 まで）
 BuildPairs:
-    ld a, $FF
+    ld hl, $FFFF
     call NthPair
-    ld a, c
+    ld a, [NCNT]
     ld [PCNT], a
+    ld a, [NCNT+1]
+    ld [PCNTH], a
     ret
 
-; A=n → SEL の子ができる n 番目（0〜）の組み合わせを CI・CJ に（NZ＝あった）。C=それまでに数えた数
+; HL=n（2バイト）→ SEL の子ができる n 番目（0〜）の組み合わせを CI・CJ に（NZ＝あった）。NCNT=それまでに数えた数
 NthPair:
-    ld [TMPA], a
-    ld c, 0
+    ld a, l
+    ld [NTGT], a
+    ld a, h
+    ld [NTGT+1], a
     xor a
+    ld [NCNT], a
+    ld [NCNT+1], a
     ld [CI], a
 .li
     xor a
     ld [CJ], a
 .lj
-    push bc
     call TabPtr
-    pop bc
     ld a, [SEL]
     cp [hl]
     jr nz, .nj
-    ld a, [TMPA]
-    cp c
+    ld hl, NCNT
+    ld a, [NTGT]
+    cp [hl]
+    jr nz, .inc
+    inc hl
+    ld a, [NTGT+1]
+    cp [hl]
     jr z, .found
-    inc c
+.inc
+    ld hl, NCNT
+    inc [hl]
+    jr nz, .nj
+    inc hl
+    inc [hl]
 .nj
     ld hl, CJ
     inc [hl]
@@ -1080,7 +1277,9 @@ SpPage:
     ld [CJ], a
     ; ページ
     ld a, [SPCNT]
-    ld b, NSP
+    ld c, a
+    ld b, 0
+    ld e, NSP
     call Pages
     cp 2
     jr c, .cur
@@ -1117,25 +1316,25 @@ PrPage:
     xor a
     ld [ROWK], a
 .r
-    ld a, [CPR+1]
-    ld b, a
-    xor a
-.m
-    dec b
-    bit 7, b
-    jr nz, .d
-    add a, NPR
-    jr .m
-.d
-    ld b, a
+    ld a, [CPR+1]         ; 番号 = ページ×2＋行（2バイト）。数より後ろなら空き
+    ld l, a
+    ld h, 0
+    add hl, hl
     ld a, [ROWK]
-    add a, b
-    ld b, a
+    add a, l
+    ld l, a
     ld a, [PCNT]
-    dec a
-    cp b
+    sub l
+    ld a, [PCNTH]
+    sbc a, h
     jp c, .next
-    ld a, b
+    jp z, .chk
+    jr .ok
+.chk
+    ld a, [PCNT]
+    cp l
+    jp z, .next
+.ok
     call NthPair
     ; タイル = T_PR + 26*k
     ld a, [ROWK]
@@ -1210,13 +1409,16 @@ PrPage:
     ld [CJ], a
     ld [TMPA], a
     ld a, [PCNT]
-    ld b, NPR
+    ld c, a
+    ld a, [PCNTH]
+    ld b, a
+    ld e, NPR
     call Pages
     cp 2
     jr c, .cur
     ld b, a
     push bc
-    ld hl, 12*32 + 14
+    ld hl, 12*32 + 13      ; 担当CP：100ページから3けた（列12〜18）
     call L_Buf
     pop bc
     ld a, [CPR+1]
